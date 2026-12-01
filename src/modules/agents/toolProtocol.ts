@@ -125,6 +125,17 @@ export function describeToolProposal(call: ToolCall): string {
       const command = args.command === 'kill' ? 'STOP (kill)' : 'PAUSE';
       return `Solicitar ${command} para \`${agentKey}\` en el run \`${runId}\` (solicitud; no es confirmación).`;
     }
+    case 'propose_extension_write': {
+      const extensionId = typeof args.extensionId === 'string' ? args.extensionId : '?';
+      const toolId = typeof args.toolId === 'string' ? args.toolId : '?';
+      const runId = typeof args.runId === 'string' && args.runId.trim() ? ` · runId: ${args.runId.trim()}` : '';
+      const payload = args.input ?? args.arguments;
+      const inputStr =
+        payload !== undefined
+          ? `\n- Input: ${JSON.stringify(payload).slice(0, 800)}`
+          : '\n- Input: {}';
+      return `Ejecutar acción externa \`${toolId}\` en la extensión \`${extensionId}\`${runId}.${inputStr}`;
+    }
     default:
       return `Ejecutar \`${call.tool}\` con args ${JSON.stringify(args).slice(0, 500)}.`;
   }

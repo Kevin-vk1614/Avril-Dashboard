@@ -423,6 +423,7 @@ export const ingestEvent = mutation({
     workspaceId: v.string(),
     runId: v.string(),
     eventType: v.union(
+      v.literal("tool.call.failed"),
       v.literal("tool.call.completed"),
       v.literal("support.report.received"),
       v.literal("handoff.created"),
@@ -1015,5 +1016,438 @@ export const getHarnessActivity = query({
       .withIndex("by_tenant_activity", (q) => q.eq("tenantId", args.tenantId).eq("activityId", args.activityId))
       .first();
     return row ? publicActivity(row, true) : null;
+  },
+});
+
+// ============================================================================
+// Swarmy S01 — Registro de extensiones, asignación por agente y autorización
+// ============================================================================
+
+const extensionTypeValidator = v.union(
+  v.literal("MCP"),
+  v.literal("API"),
+  v.literal("tool"),
+  v.literal("skill")
+);
+
+const extensionToolValidator = v.object({
+  id: v.string(),
+  name: v.string(),
+  description: v.optional(v.string()),
+  permission: v.union(v.literal("read"), v.literal("write")),
+  requiresHumanApproval: v.optional(v.boolean()),
+  inputSchema: v.optional(v.any()),
+});
+
+const FORBIDDEN_SECRET_KEYS =
+  /(secret|token|password|passwd|api[_-]?key|private[_-]?key|authorization|bearer)/i;
+
+function assertNoSecretsInConfig(value: unknown, path = "config") {
+  if (!value || typeof value !== "object") return;
+  if (Array.isArray(value)) {
+    value.forEach((item, idx) => assertNoSecretsInConfig(item, `${path}[${idx}]`));
+    return;
+  }
+  for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
+    if (FORBIDDEN_SECRET_KEYS.test(key) && typeof val === "string" && val.trim().length > 0) {
+      throw new Error(
+        `Seguridad S01: '${path}.${key}' parece contener un secreto. Usa 'defaultCredentialRef' con el nombre de la variable de entorno.`
+      );
+    }
+    assertNoSecretsInConfig(val, `${path}.${key}`);
+  }
+}
+
+/** Registra o actualiza una extensión en el catálogo del workspace (sin secretos). */
+export const upsertExtension = mutation({
+  args: {
+    serverSecret: v.string(),
+    tenantId: v.string(),
+    workspaceId: v.string(),
+    extensionId: v.string(),
+    name: v.string(),
+    description: v.optional(v.string()),
+    type: extensionTypeValidator,
+    harnessOrigin: v.string(),
+    codeUrl: v.optional(v.string()),
+    endpointUrl: v.optional(v.string()),
+    config: v.optional(v.any()),
+    tools: v.array(extensionToolValidator),
+    instructions: v.optional(v.string()),
+    defaultCredentialRef: v.optional(v.string()),
+  },
+  handler: async (ctx, args) => {
+    requireServerSecret(args.serverSecret);
+    requireSafeId(args.tenantId, "tenantId");
+    requireSafeId(args.workspaceId, "workspaceId");
+    requireSafeId(args.extensionId, "extensionId");
+    assertNoSecretsInConfig(args.config);
+
+    if (args.defaultCredentialRef) {
+      requireSafeId(args.defaultCredentialRef, "defaultCredentialRef");
+    }
+
+    const now = new Date().toISOString();
+    const existing = await ctx.db
+      .query("extensionRegistry")
+      .withIndex("by_tenant_workspace_ext", (q) =>
+        q
+          .eq("tenantId", args.tenantId)
+          .eq("workspaceId", args.workspaceId)
+          .eq("extensionId", args.extensionId)
+      )
+      .first();
+
+    const record = {
+      name: args.name.trim().slice(0, 120),
+      ...(args.description !== undefined ? { description: args.description.trim().slice(0, 500) } : {}),
+      type: args.type,
+      harnessOrigin: args.harnessOrigin.trim().slice(0, 120),
+      ...(args.codeUrl !== undefined ? { codeUrl: args.codeUrl.trim().slice(0, 300) } : {}),
+      ...(args.endpointUrl !== undefined ? { endpointUrl: args.endpointUrl.trim().slice(0, 300) } : {}),
+      ...(args.config !== undefined ? { config: args.config } : {}),
+      tools: args.type === "skill" ? [] : args.tools,
+      ...(args.instructions !== undefined ? { instructions: args.instructions.slice(0, 4000) } : {}),
+      ...(args.defaultCredentialRef !== undefined
+        ? { defaultCredentialRef: args.defaultCredentialRef.trim() }
+        : {}),
+      updatedAt: now,
+    };
+
+    if (existing) {
+      await ctx.db.patch(existing._id, record);
+      return { status: "updated" as const, id: existing._id, extensionId: args.extensionId };
+    }
+
+    const id = await ctx.db.insert("extensionRegistry", {
+      tenantId: args.tenantId,
+      workspaceId: args.workspaceId,
+      extensionId: args.extensionId,
+      ...record,
+      createdAt: now,
+    });
+    return { status: "created" as const, id, extensionId: args.extensionId };
+  },
+});
+
+/** Asigna una extensión del mismo workspace a un agente (nodo del Agent Office). */
+export const assignExtensionToAgent = mutation({
+  args: {
+    serverSecret: v.string(),
+    tenantId: v.string(),
+    workspaceId: v.string(),
+    agentKey: v.string(),
+    extensionId: v.string(),
+    enabled: v.optional(v.boolean()),
+    credentialRef: v.optional(v.string()),
+    allowedTools: v.optional(v.array(v.string())),
+    updatedBy: v.optional(v.string()),
+  },
+  handler: async (ctx, args) => {
+    requireServerSecret(args.serverSecret);
+    requireSafeId(args.tenantId, "tenantId");
+    requireSafeId(args.workspaceId, "workspaceId");
+    requireSafeId(args.agentKey, "agentKey");
+    requireSafeId(args.extensionId, "extensionId");
+    if (args.credentialRef) requireSafeId(args.credentialRef, "credentialRef");
+
+    const ext = await ctx.db
+      .query("extensionRegistry")
+      .withIndex("by_tenant_workspace_ext", (q) =>
+        q
+          .eq("tenantId", args.tenantId)
+          .eq("workspaceId", args.workspaceId)
+          .eq("extensionId", args.extensionId)
+      )
+      .first();
+
+    if (!ext) {
+      throw new Error(`La extensión '${args.extensionId}' no existe en este workspace.`);
+    }
+
+    const now = new Date().toISOString();
+    const existing = await ctx.db
+      .query("agentExtensionAssignments")
+      .withIndex("by_tenant_workspace_agent_ext", (q) =>
+        q
+          .eq("tenantId", args.tenantId)
+          .eq("workspaceId", args.workspaceId)
+          .eq("agentKey", args.agentKey)
+          .eq("extensionId", args.extensionId)
+      )
+      .first();
+
+    const enabled = args.enabled ?? true;
+    if (existing) {
+      await ctx.db.patch(existing._id, {
+        enabled,
+        ...(args.credentialRef !== undefined ? { credentialRef: args.credentialRef } : {}),
+        ...(args.allowedTools !== undefined ? { allowedTools: args.allowedTools } : {}),
+        ...(args.updatedBy !== undefined ? { updatedBy: args.updatedBy } : {}),
+        updatedAt: now,
+      });
+      return { ok: true as const, assignmentId: existing._id, enabled };
+    }
+
+    const assignmentId = await ctx.db.insert("agentExtensionAssignments", {
+      tenantId: args.tenantId,
+      workspaceId: args.workspaceId,
+      agentKey: args.agentKey,
+      extensionId: args.extensionId,
+      enabled,
+      ...(args.credentialRef !== undefined ? { credentialRef: args.credentialRef } : {}),
+      ...(args.allowedTools !== undefined ? { allowedTools: args.allowedTools } : {}),
+      ...(args.updatedBy !== undefined ? { updatedBy: args.updatedBy } : {}),
+      createdAt: now,
+      updatedAt: now,
+    });
+    return { ok: true as const, assignmentId, enabled };
+  },
+});
+
+/** Habilita o deshabilita una extensión para un agente concreto (consumido por UI de Kevin). */
+export const setAgentExtensionEnabled = mutation({
+  args: {
+    serverSecret: v.string(),
+    tenantId: v.string(),
+    workspaceId: v.string(),
+    agentKey: v.string(),
+    extensionId: v.string(),
+    enabled: v.boolean(),
+    updatedBy: v.optional(v.string()),
+  },
+  handler: async (ctx, args) => {
+    requireServerSecret(args.serverSecret);
+    requireSafeId(args.tenantId, "tenantId");
+    requireSafeId(args.workspaceId, "workspaceId");
+    requireSafeId(args.agentKey, "agentKey");
+    requireSafeId(args.extensionId, "extensionId");
+
+    const ext = await ctx.db
+      .query("extensionRegistry")
+      .withIndex("by_tenant_workspace_ext", (q) =>
+        q
+          .eq("tenantId", args.tenantId)
+          .eq("workspaceId", args.workspaceId)
+          .eq("extensionId", args.extensionId)
+      )
+      .first();
+
+    if (!ext) {
+      throw new Error(`Extensión '${args.extensionId}' no encontrada en el workspace autorizado.`);
+    }
+
+    const now = new Date().toISOString();
+    const existing = await ctx.db
+      .query("agentExtensionAssignments")
+      .withIndex("by_tenant_workspace_agent_ext", (q) =>
+        q
+          .eq("tenantId", args.tenantId)
+          .eq("workspaceId", args.workspaceId)
+          .eq("agentKey", args.agentKey)
+          .eq("extensionId", args.extensionId)
+      )
+      .first();
+
+    if (existing) {
+      await ctx.db.patch(existing._id, {
+        enabled: args.enabled,
+        ...(args.updatedBy !== undefined ? { updatedBy: args.updatedBy } : {}),
+        updatedAt: now,
+      });
+      return { ok: true as const, extensionId: args.extensionId, agentKey: args.agentKey, enabled: args.enabled };
+    }
+
+    await ctx.db.insert("agentExtensionAssignments", {
+      tenantId: args.tenantId,
+      workspaceId: args.workspaceId,
+      agentKey: args.agentKey,
+      extensionId: args.extensionId,
+      enabled: args.enabled,
+      ...(args.updatedBy !== undefined ? { updatedBy: args.updatedBy } : {}),
+      createdAt: now,
+      updatedAt: now,
+    });
+    return { ok: true as const, extensionId: args.extensionId, agentKey: args.agentKey, enabled: args.enabled };
+  },
+});
+
+/** Lista el catálogo del workspace y, si se pasa agentKey, su estado enabled por nodo. */
+export const listWorkspaceExtensions = query({
+  args: {
+    serverSecret: v.string(),
+    tenantId: v.string(),
+    workspaceId: v.string(),
+    agentKey: v.optional(v.string()),
+  },
+  handler: async (ctx, args) => {
+    requireServerSecret(args.serverSecret);
+    requireSafeId(args.tenantId, "tenantId");
+    requireSafeId(args.workspaceId, "workspaceId");
+    if (args.agentKey) requireSafeId(args.agentKey, "agentKey");
+
+    const extensions = await ctx.db
+      .query("extensionRegistry")
+      .withIndex("by_tenant_workspace", (q) =>
+        q.eq("tenantId", args.tenantId).eq("workspaceId", args.workspaceId)
+      )
+      .collect();
+
+    const assignments = args.agentKey
+      ? await ctx.db
+          .query("agentExtensionAssignments")
+          .withIndex("by_tenant_workspace_agent", (q) =>
+            q
+              .eq("tenantId", args.tenantId)
+              .eq("workspaceId", args.workspaceId)
+              .eq("agentKey", args.agentKey as string)
+          )
+          .collect()
+      : [];
+
+    const byExt = new Map(assignments.map((a) => [a.extensionId, a]));
+
+    return extensions.map((ext) => {
+      const assignment = byExt.get(ext.extensionId);
+      return {
+        extensionId: ext.extensionId,
+        name: ext.name,
+        description: ext.description ?? null,
+        type: ext.type,
+        harnessOrigin: ext.harnessOrigin,
+        codeUrl: ext.codeUrl ?? null,
+        endpointUrl: ext.endpointUrl ?? null,
+        config: ext.config ?? {},
+        tools: ext.tools,
+        instructions: ext.instructions ?? null,
+        hasCredentialRef: Boolean(assignment?.credentialRef ?? ext.defaultCredentialRef),
+        assigned: Boolean(assignment),
+        enabled: assignment?.enabled ?? false,
+        allowedTools: assignment?.allowedTools ?? null,
+        updatedAt: assignment?.updatedAt ?? ext.updatedAt,
+      };
+    });
+  },
+});
+
+/** Compuerta de validación servidor-side antes de invocar una herramienta externa. */
+export const authorizeExtensionInvocation = query({
+  args: {
+    serverSecret: v.string(),
+    tenantId: v.string(),
+    workspaceId: v.string(),
+    agentKey: v.string(),
+    extensionId: v.string(),
+    toolId: v.string(),
+    humanApproved: v.optional(v.boolean()),
+  },
+  handler: async (ctx, args) => {
+    requireServerSecret(args.serverSecret);
+    requireSafeId(args.tenantId, "tenantId");
+    requireSafeId(args.workspaceId, "workspaceId");
+    requireSafeId(args.agentKey, "agentKey");
+    requireSafeId(args.extensionId, "extensionId");
+    requireSafeId(args.toolId, "toolId");
+
+    // 1. Verificar pertenencia al tenant + workspace
+    const ext = await ctx.db
+      .query("extensionRegistry")
+      .withIndex("by_tenant_workspace_ext", (q) =>
+        q
+          .eq("tenantId", args.tenantId)
+          .eq("workspaceId", args.workspaceId)
+          .eq("extensionId", args.extensionId)
+      )
+      .first();
+
+    if (!ext) {
+      return {
+        authorized: false as const,
+        code: "WORKSPACE_MISMATCH" as const,
+        reason: `La extensión '${args.extensionId}' no existe o pertenece a otro workspace.`,
+      };
+    }
+
+    // 2. Verificar asignación y estado enabled === true para este agente
+    const assignment = await ctx.db
+      .query("agentExtensionAssignments")
+      .withIndex("by_tenant_workspace_agent_ext", (q) =>
+        q
+          .eq("tenantId", args.tenantId)
+          .eq("workspaceId", args.workspaceId)
+          .eq("agentKey", args.agentKey)
+          .eq("extensionId", args.extensionId)
+      )
+      .first();
+
+    if (!assignment || !assignment.enabled) {
+      return {
+        authorized: false as const,
+        code: "EXTENSION_DISABLED" as const,
+        reason: `La extensión '${args.extensionId}' está deshabilitada o no asignada al agente '${args.agentKey}'.`,
+        harnessOrigin: ext.harnessOrigin,
+        codeUrl: ext.codeUrl ?? null,
+      };
+    }
+
+    // 3. Skills aportan instrucciones, nunca permisos de ejecución
+    if (ext.type === "skill") {
+      return {
+        authorized: false as const,
+        code: "SKILL_NOT_EXECUTABLE" as const,
+        reason: `'${args.extensionId}' es una skill (solo instrucciones) y no otorga permisos de ejecución.`,
+        harnessOrigin: ext.harnessOrigin,
+        codeUrl: ext.codeUrl ?? null,
+      };
+    }
+
+    // 4. Validar que toolId esté declarada y permitida
+    const tool = ext.tools.find((t) => t.id === args.toolId);
+    if (!tool) {
+      return {
+        authorized: false as const,
+        code: "TOOL_NOT_ALLOWED" as const,
+        reason: `La herramienta '${args.toolId}' no existe en la extensión '${args.extensionId}'.`,
+        harnessOrigin: ext.harnessOrigin,
+        codeUrl: ext.codeUrl ?? null,
+      };
+    }
+
+    if (assignment.allowedTools && !assignment.allowedTools.includes(args.toolId)) {
+      return {
+        authorized: false as const,
+        code: "TOOL_NOT_ALLOWED" as const,
+        reason: `La herramienta '${args.toolId}' no está habilitada en los permisos de este agente.`,
+        harnessOrigin: ext.harnessOrigin,
+        codeUrl: ext.codeUrl ?? null,
+      };
+    }
+
+    // 5. Lectura por defecto; escrituras externas requieren aprobación humana
+    const needsApproval = tool.permission === "write" || tool.requiresHumanApproval === true;
+    if (needsApproval && args.humanApproved !== true) {
+      return {
+        authorized: false as const,
+        code: "APPROVAL_REQUIRED" as const,
+        reason: `La herramienta '${args.toolId}' (${tool.permission}) requiere aprobación humana explícita.`,
+        harnessOrigin: ext.harnessOrigin,
+        codeUrl: ext.codeUrl ?? null,
+      };
+    }
+
+    return {
+      authorized: true as const,
+      extension: {
+        extensionId: ext.extensionId,
+        name: ext.name,
+        type: ext.type,
+        harnessOrigin: ext.harnessOrigin,
+        codeUrl: ext.codeUrl ?? null,
+        endpointUrl: ext.endpointUrl ?? null,
+        config: ext.config ?? {},
+      },
+      tool,
+      effectiveCredentialRef: assignment.credentialRef ?? ext.defaultCredentialRef ?? null,
+    };
   },
 });

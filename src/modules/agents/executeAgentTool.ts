@@ -9,6 +9,10 @@
  * Si falta configuración o el backend falla, devuelve un error explícito
  * (la UI/modelo lo dice tal cual; no se inventan datos).
  */
+import {
+  invokeExtensionCapability,
+  listWorkspaceExtensionsServer,
+} from '@/src/lib/swarmyExtensions';
 import { isHarnessType } from '@/convex/lib/harnessActivities';
 import {
   getSessionIntentions,
@@ -31,6 +35,7 @@ import type { HarnessActivityRow } from '@/src/lib/swarmyServer';
 import { normalizeHarnessIntentions } from './intentionArgs';
 import { getAgentTool } from './toolCatalog';
 import type { ToolCall } from './toolProtocol';
+
 
 export type AgentToolOutcome =
   | { tool: string; ok: true; data: unknown }
@@ -263,6 +268,76 @@ export async function executeAgentTool(
         if (!isSafeId(context.sessionId)) throw new Error('Sesión inválida.');
         return { tool: call.tool, ok: true, data: await listAgents(context.sessionId) };
       }
+      case 'list_extensions': {
+        const agentKey = context.agentKey ?? context.harnessType ?? 'orchestrator';
+        const all = await listWorkspaceExtensionsServer(agentKey);
+        const enabledExtensions = (all ?? []).filter((ext: any) => ext.enabled === true);
+        return {
+          tool: call.tool,
+          ok: true,
+          data: {
+            agentKey,
+            count: enabledExtensions.length,
+            extensions: enabledExtensions,
+          },
+        };
+      }
+      case 'invoke_extension': {
+        const extensionId = asString(call.args.extensionId, 128);
+        const toolId = asString(call.args.toolId, 128);
+        if (!isSafeId(extensionId) || !isSafeId(toolId)) {
+          throw new Error('extensionId y toolId son obligatorios y deben ser válidos.');
+        }
+
+        const requestedRunId = asString(call.args.runId, 128);
+        if (requestedRunId !== undefined && !isSafeId(requestedRunId)) {
+          throw new Error('runId inválido.');
+        }
+        const runId = requestedRunId ?? `run_chat_${context.sessionId}`;
+        const agentKey = context.agentKey ?? context.harnessType ?? 'orchestrator';
+
+        const rawInput = call.args.input ?? call.args.arguments ?? {};
+        if (rawInput !== null && (typeof rawInput !== 'object' || Array.isArray(rawInput))) {
+          throw new Error('input debe ser un objeto JSON.');
+        }
+
+        // Si la herramienta está habilitada pero es de escritura, exigir propose_extension_write
+        const catalog = await listWorkspaceExtensionsServer(agentKey);
+        const targetExt = (catalog ?? []).find((e: any) => e.extensionId === extensionId && e.enabled === true);
+        const targetTool = targetExt?.tools?.find((t: any) => t.id === toolId);
+        if (targetTool && (targetTool.permission === 'write' || targetTool.requiresHumanApproval === true)) {
+          throw new Error(
+            `La herramienta '${toolId}' requiere aprobación humana; usa 'propose_extension_write'.`
+          );
+        }
+
+        const outcome = await invokeExtensionCapability({
+          agentKey,
+          runId,
+          extensionId,
+          toolId,
+          args: (rawInput ?? {}) as Record<string, unknown>,
+          humanApproved: false,
+        });
+
+        if (!outcome.ok) {
+          throw new Error(`[${outcome.error.code}] ${outcome.error.message}`);
+        }
+
+        return {
+          tool: call.tool,
+          ok: true,
+          data: {
+            runId: outcome.runId,
+            eventId: outcome.eventId,
+            extensionId: outcome.extensionId,
+            toolId: outcome.toolId,
+            harnessOrigin: outcome.harnessOrigin,
+            codeUrl: outcome.codeUrl,
+            output: outcome.data,
+          },
+        };
+      }
       default:
         return { tool: call.tool, ok: false, error: 'Herramienta no implementada.' };
     }
@@ -364,6 +439,26 @@ export function summarizeToolOutcome(outcome: AgentToolOutcome): string {
       const agents = Array.isArray(data.agents) ? data.agents : [];
       const lines = agents.slice(0, 10).map((a: any) => `- ${a.name} (${a.agentKey}) · ${a.status}`);
       return [`Agentes en la sesión: ${data.count}.`, ...lines].join('\n');
+    }
+    case 'list_extensions': {
+      const exts = Array.isArray(data.extensions) ? data.extensions : [];
+      if (!exts.length) return `No hay extensiones habilitadas para \`${data.agentKey}\`.`;
+      const lines = exts.map((ext: any) => {
+        const toolIds = Array.isArray(ext.tools) ? ext.tools.map((t: any) => `${t.id} (${t.permission})`).join(', ') : 'solo instrucciones';
+        return `- ${ext.name} (\`${ext.extensionId}\` · ${ext.type} · origen: ${ext.harnessOrigin}): ${toolIds}`;
+      });
+      return [`Extensiones habilitadas (${exts.length}):`, ...lines].join('\n');
+    }
+    case 'invoke_extension': {
+      const preview = JSON.stringify(data.output ?? null);
+      const short = preview.length > 1500 ? `${preview.slice(0, 1500)}…` : preview;
+      return [
+        `Extensión \`${data.extensionId}/${data.toolId}\` (${data.harnessOrigin}) · runId \`${data.runId}\`.`,
+        data.codeUrl ? `Código: ${data.codeUrl}` : '',
+        `Resultado: ${short}`,
+      ]
+        .filter(Boolean)
+        .join('\n');
     }
     default:
       return JSON.stringify(data).slice(0, 1200);
@@ -486,6 +581,52 @@ export async function executeConfirmedAgentTool(
           },
         };
       }
+      case 'propose_extension_write': {
+        const extensionId = asString(call.args.extensionId, 128);
+        const toolId = asString(call.args.toolId, 128);
+        if (!isSafeId(extensionId) || !isSafeId(toolId)) {
+          throw new Error('extensionId y toolId son obligatorios y deben ser válidos.');
+        }
+
+        const requestedRunId = asString(call.args.runId, 128);
+        if (requestedRunId !== undefined && !isSafeId(requestedRunId)) {
+          throw new Error('runId inválido.');
+        }
+        const runId = requestedRunId ?? `run_chat_${context.sessionId}`;
+        const agentKey = context.agentKey ?? context.harnessType ?? 'orchestrator';
+
+        const rawInput = call.args.input ?? call.args.arguments ?? {};
+        if (rawInput !== null && (typeof rawInput !== 'object' || Array.isArray(rawInput))) {
+          throw new Error('input debe ser un objeto JSON.');
+        }
+
+        const outcome = await invokeExtensionCapability({
+          agentKey,
+          runId,
+          extensionId,
+          toolId,
+          args: (rawInput ?? {}) as Record<string, unknown>,
+          humanApproved: true,
+        });
+
+        if (!outcome.ok) {
+          throw new Error(`[${outcome.error.code}] ${outcome.error.message}`);
+        }
+
+        return {
+          tool: call.tool,
+          ok: true,
+          data: {
+            runId: outcome.runId,
+            eventId: outcome.eventId,
+            extensionId: outcome.extensionId,
+            toolId: outcome.toolId,
+            harnessOrigin: outcome.harnessOrigin,
+            codeUrl: outcome.codeUrl,
+            output: outcome.data,
+          },
+        };
+      }
       default:
         return { tool: call.tool, ok: false, error: 'Herramienta de escritura no implementada.' };
     }
@@ -497,12 +638,14 @@ export async function executeConfirmedAgentTool(
         error: `Configuración de Swarmy incompleta: faltan ${err.missing.join(', ')}.`,
       };
     }
+    
     if (err instanceof HarnessInputError) {
       return { tool: call.tool, ok: false, error: `Input inválido: ${err.message}` };
     }
     const message = err instanceof Error ? err.message : 'Error ejecutando la acción.';
     return { tool: call.tool, ok: false, error: message.slice(0, 500) };
   }
+  
 }
 
 /** Mensaje determinista tras confirmar una acción (se persiste en el hilo). */
@@ -537,5 +680,10 @@ export function summarizeConfirmedToolOutcome(outcome: AgentToolOutcome): string
       ].join(' ');
     default:
       return `Ejecutado ${outcome.tool}.`;
+    case 'propose_extension_write':
+      return [
+        `Acción externa ejecutada: \`${data.extensionId}/${data.toolId}\` (${data.harnessOrigin}).`,
+        `runId \`${data.runId}\` · eventId \`${data.eventId}\`.`,
+      ].join(' ');
   }
 }

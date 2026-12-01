@@ -407,6 +407,7 @@ export default defineSchema({
     runId: v.string(),
 
     eventType: v.union(
+      v.literal("tool.call.failed"),
       v.literal("tool.call.completed"),
       v.literal("support.report.received"),
       v.literal("handoff.created"),
@@ -498,4 +499,53 @@ export default defineSchema({
     .index("by_tenant_harness_createdAt", ["tenantId", "harnessType", "createdAt"])
     .index("by_tenant_run", ["tenantId", "runId"])
     .index("by_tenant_createdAt", ["tenantId", "createdAt"]),
-});
+
+// Catálogo de extensiones por tenant/workspace (S01 - Integrador de capacidades)
+  extensionRegistry: defineTable({
+    tenantId: v.string(),
+    workspaceId: v.string(),
+    extensionId: v.string(), // ej. "ext-ivan-fetch", "ext-ivan-fs", "ext-valeria-youcom"
+    name: v.string(),
+    description: v.optional(v.string()),
+    type: v.union(v.literal("MCP"), v.literal("API"), v.literal("tool"), v.literal("skill")),
+    harnessOrigin: v.string(), // ej. "Iván · Fetch Sandbox (W46)" | "Valeria · You.com MCP (W46)"
+    codeUrl: v.optional(v.string()),
+    endpointUrl: v.optional(v.string()), // URL pública/interna del servidor MCP o API (sin secretos)
+    config: v.optional(v.any()), // Parámetros no secretos (ej. allowedHosts, sandboxRoot)
+    tools: v.array(
+      v.object({
+        id: v.string(),
+        name: v.string(),
+        description: v.optional(v.string()),
+        permission: v.union(v.literal("read"), v.literal("write")),
+        requiresHumanApproval: v.optional(v.boolean()),
+        inputSchema: v.optional(v.any()),
+      })
+    ),
+    /** Solo para type === "skill": aporta instrucciones al agente, nunca permisos adicionales. */
+    instructions: v.optional(v.string()),
+    /** Nombre de la variable de entorno en servidor (ej. "YOU_API_KEY"), nunca el valor secreto. */
+    defaultCredentialRef: v.optional(v.string()),
+    createdAt: v.string(),
+    updatedAt: v.string(),
+  })
+    .index("by_tenant_workspace", ["tenantId", "workspaceId"])
+    .index("by_tenant_workspace_ext", ["tenantId", "workspaceId", "extensionId"]),
+
+  // Asignación y estado habilitado/deshabilitado por agente/workspace (S01)
+  agentExtensionAssignments: defineTable({
+    tenantId: v.string(),
+    workspaceId: v.string(),
+    agentKey: v.string(), // Nodo del Agent Office (ej. "orchestrator", "prospecting", "b2b", etc.)
+    extensionId: v.string(),
+    enabled: v.boolean(),
+    credentialRef: v.optional(v.string()), // Override opcional de env var en servidor
+    allowedTools: v.optional(v.array(v.string())), // Subconjunto opcional de tool IDs permitidas
+    updatedBy: v.optional(v.string()),
+    createdAt: v.string(),
+    updatedAt: v.string(),
+  })
+    .index("by_tenant_workspace_agent", ["tenantId", "workspaceId", "agentKey"])
+    .index("by_tenant_workspace_agent_ext", ["tenantId", "workspaceId", "agentKey", "extensionId"])
+    .index("by_tenant_workspace_ext", ["tenantId", "workspaceId", "extensionId"]),
+  });

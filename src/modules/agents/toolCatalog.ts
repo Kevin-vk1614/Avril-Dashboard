@@ -24,7 +24,10 @@ export type AgentToolName =
   | 'get_my_intention'
   | 'set_strategy'
   | 'set_harness_intention'
-  | 'set_my_intention';
+  | 'set_my_intention'
+  |'list_extensions' 
+  | 'invoke_extension' 
+  | 'propose_extension_write';
 
 export type AgentToolKind = 'read' | 'write';
 
@@ -108,6 +111,37 @@ export const AGENT_TOOLS: AgentToolDef[] = [
       },
       { name: 'input', type: 'object', description: 'Input de la actividad según su definición (sin secretos).' },
       { name: 'title', type: 'string', description: 'Título corto opcional para el run.' },
+    ],
+  },
+  {
+    name: 'list_extensions',
+    kind: 'read',
+    description:
+      'Lista las extensiones asignadas y habilitadas para este agente en el workspace (origen del arnés, enlace a código, herramientas e instrucciones).',
+    args: [],
+  },
+  {
+    name: 'invoke_extension',
+    kind: 'read',
+    description:
+      'Ejecuta una herramienta de LECTURA de una extensión habilitada (MCP, API o tool sandbox) y registra el resultado en Runs.',
+    args: [
+      { name: 'extensionId', type: 'string', required: true, description: 'ID de la extensión (ej. ext-ivan-fetch, ext-ivan-fs, ext-valeria-youcom).' },
+      { name: 'toolId', type: 'string', required: true, description: 'ID de la herramienta dentro de la extensión (ej. fetch_url, fs_list, fs_read, you_search).' },
+      { name: 'input', type: 'object', description: 'Argumentos JSON de la herramienta (sin secretos).' },
+      { name: 'runId', type: 'string', description: 'runId opcional para agrupar la ejecución en Runs.' },
+    ],
+  },
+  {
+    name: 'propose_extension_write',
+    kind: 'write',
+    description:
+      'Propone ejecutar una herramienta de ESCRITURA de una extensión externa. Requiere aprobación explícita del operador antes de ejecutarse.',
+    args: [
+      { name: 'extensionId', type: 'string', required: true, description: 'ID de la extensión habilitada.' },
+      { name: 'toolId', type: 'string', required: true, description: 'ID de la herramienta de escritura.' },
+      { name: 'input', type: 'object', description: 'Argumentos JSON de la herramienta (sin secretos).' },
+      { name: 'runId', type: 'string', description: 'runId opcional para agrupar la ejecución en Runs.' },
     ],
   },
   {
