@@ -7,7 +7,7 @@ Al seleccionar un agente en el Agent Office (`/agents/office`), el panel **Agent
 
 - **General**: intención (del arnés, o la estratégica de la sesión), origen del arnés (badge MOCK/REAL/SIN ORIGEN) y enlace al código cuando existe.
 - **Extensions**: catálogo del workspace con su estado por agente. Un interruptor habilita/deshabilita la extensión. El estado mostrado siempre se relee del servidor tras cada cambio (no hay estado optimista).
-- **Runs**: ejecuciones reales de extensiones del agente: herramienta, estado (OK / Error / Rechazada), origen mock/real, HTTP, resultado o error. Se refresca cada 4 s. Los secretos se ocultan.
+- **Runs**: ejecuciones reales de extensiones del agente: herramienta, estado (OK / Error / Rechazada), origen mock/real, HTTP, resultado o error. Se refresca cada 20 s (más un botón «Actualizar») y se pausa con la pestaña oculta o ante un 429; así respeta el rate limit del backend (por IP, ventana de 5 min). Los secretos se ocultan.
 
 ## Contrato que consume (Alejandro · `feat/s01-backend`)
 | Uso | Endpoint |

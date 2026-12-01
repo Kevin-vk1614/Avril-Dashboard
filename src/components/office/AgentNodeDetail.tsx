@@ -27,8 +27,11 @@ const EXT_API = '/api/orchestration/swarmy/extensions';
 const RUNS_API = '/api/orchestration/swarmy/runs';
 const RUN_API = '/api/orchestration/swarmy/run';
 const INTENTIONS_API = '/api/orchestration/intentions';
-const MAX_RUNS_SCANNED = 8;
-const RUNS_POLL_MS = 4000;
+// El rate limit del backend es por IP en ventanas de 5 min: /runs 60, /run 180.
+// 5 runs cada 20 s = 15 + 75 peticiones por ventana (con margen). Pausa si la pestaña está oculta.
+const MAX_RUNS_SCANNED = 5;
+const RUNS_POLL_MS = 20000;
+const RATE_LIMIT_BACKOFF_MS = 60000;
 
 type Tab = 'general' | 'extensions' | 'runs';
 const TABS: Array<{ id: Tab; label: string }> = [
@@ -368,18 +371,27 @@ const RUN_STATUS: Record<ExtensionRun['status'], { label: string; tone: 'success
 function RunsTab({ agentKey }: { agentKey: string }) {
   const [runs, setRuns] = useState<ExtensionRun[]>([]);
   const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading');
-  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [tick, setTick] = useState(0); // refresco manual
 
   useEffect(() => {
     let active = true;
+    let pausedUntil = 0;
 
-    async function load() {
+    async function load(force: boolean) {
+      if (!force && (document.hidden || Date.now() < pausedUntil)) return;
       try {
         const list = await api(RUNS_API);
         if (!active) return;
+        if (list.status === 429) {
+          pausedUntil = Date.now() + RATE_LIMIT_BACKOFF_MS;
+          setNotice('Demasiadas solicitudes al servidor. Se reintenta en 1 minuto.');
+          setState((prev) => (prev === 'loading' ? 'error' : prev));
+          return;
+        }
         if (!list.ok) {
-          setError(backendMissingMessage(list.status, list.body, 'No se pudo leer el historial de runs.'));
-          setState('error');
+          setNotice(backendMissingMessage(list.status, list.body, 'No se pudo leer el historial de runs.'));
+          setState((prev) => (prev === 'loading' ? 'error' : prev));
           return;
         }
         const runIds: string[] = (Array.isArray(list.body?.runs) ? list.body.runs : [])
@@ -389,40 +401,64 @@ function RunsTab({ agentKey }: { agentKey: string }) {
 
         const details = await Promise.all(runIds.map((id) => api(`${RUN_API}?runId=${encodeURIComponent(id)}`).catch(() => null)));
         if (!active) return;
+        if (details.some((d) => d?.status === 429)) {
+          pausedUntil = Date.now() + RATE_LIMIT_BACKOFF_MS;
+          setNotice('Demasiadas solicitudes al servidor. Se reintenta en 1 minuto.');
+        } else {
+          setNotice('');
+        }
         const events: RunEventLike[] = details.flatMap((d) => (d?.ok && Array.isArray(d.body?.events) ? d.body.events : []));
         setRuns(extensionRunsFromEvents(events, agentKey));
-        setError('');
         setState('ready');
       } catch (err) {
         if (!active) return;
-        setError(err instanceof Error ? err.message : 'Error de red.');
-        setState('error');
+        setNotice(err instanceof Error ? err.message : 'Error de red.');
+        setState((prev) => (prev === 'loading' ? 'error' : prev));
       }
     }
 
-    setState('loading');
-    void load();
-    const id = setInterval(load, RUNS_POLL_MS);
+    void load(true);
+    const id = setInterval(() => void load(false), RUNS_POLL_MS);
     return () => {
       active = false;
       clearInterval(id);
     };
-  }, [agentKey]);
+  }, [agentKey, tick]);
+
+  const refreshButton = (
+    <button
+      type="button"
+      onClick={() => setTick((t) => t + 1)}
+      className="rounded-full border border-border/70 bg-surface/60 px-3 py-1 text-xs font-heading text-muted-foreground hover:text-foreground"
+    >
+      Actualizar
+    </button>
+  );
 
   if (state === 'loading') return <p className="text-xs text-muted-foreground">Cargando runs…</p>;
   if (state === 'error') {
-    return <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-2 py-1.5 text-[11px] text-amber-200">{error}</p>;
-  }
-  if (runs.length === 0) {
     return (
-      <p className="text-xs text-muted-foreground">
-        Este agente aún no tiene ejecuciones de extensiones. Habilita una y pídele por chat que la use.
-      </p>
+      <div className="space-y-2">
+        <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-2 py-1.5 text-[11px] text-amber-200">{notice}</p>
+        {refreshButton}
+      </div>
     );
   }
 
   return (
     <div className="space-y-2">
+      <div className="flex items-center justify-between gap-2">
+        <p className="text-[10px] text-muted-foreground">Se actualiza cada 20 s.</p>
+        {refreshButton}
+      </div>
+      {notice && (
+        <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-2 py-1.5 text-[11px] text-amber-200">{notice}</p>
+      )}
+      {runs.length === 0 && (
+        <p className="text-xs text-muted-foreground">
+          Este agente aún no tiene ejecuciones de extensiones. Habilita una y pídele por chat que la use.
+        </p>
+      )}
       {runs.map((r) => {
         const st = RUN_STATUS[r.status];
         return (
