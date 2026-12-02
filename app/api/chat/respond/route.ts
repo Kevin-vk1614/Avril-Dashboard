@@ -1063,7 +1063,12 @@ export async function POST(req: Request) {
           }
 
           let observation: string;
-          if (call.tool === 'get_activity_result' && outcome.ok) {
+          if (
+              (call.tool === 'get_activity_result' ||
+                call.tool === 'list_extensions' ||
+                call.tool === 'invoke_extension') &&
+              outcome.ok
+            ) {
             const resultJson = JSON.stringify(outcome.data, null, 2);
             observation =
               resultJson.length > AGENT_LOOP_MAX_OBSERVATION_CHARS

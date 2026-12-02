@@ -4,6 +4,8 @@ import path from 'node:path';
 import { ConvexHttpClient } from 'convex/browser';
 import { anyApi } from 'convex/server';
 import { getSwarmyConfig, isSafeId } from './swarmyServer';
+import { YOU_MCP_FREE_ENDPOINT } from './mcpClient';
+import { executeMcpTool } from './sharedMcpToolExecutor';
 
 export type ExtensionToolSpec = {
   id: string;
@@ -36,6 +38,8 @@ export type InvokeExtensionInput = {
   toolId: string;
   args?: Record<string, unknown>;
   humanApproved?: boolean;
+  /** Marca eventos de ensayo simulado como isMock: true en Runs (default false). */
+  isMock?: boolean;
   /** Overrides opcionales para pruebas de aislamiento multi-tenant/workspace */
   tenantIdOverride?: string;
   workspaceIdOverride?: string;
@@ -163,9 +167,40 @@ function redactSecrets(text: string, secrets: Array<string | undefined>): string
 let sharedMcpExecutor: McpToolExecutor | null = null;
 
 /** Conecta el cliente MCP común de Valeria (mcpClient.ts) sin duplicar protocolo. */
-export function registerSharedMcpExecutor(executor: McpToolExecutor) {
+export function registerSharedMcpExecutor(executor: McpToolExecutor | null) {
   sharedMcpExecutor = executor;
 }
+
+export function isYouFreeEndpoint(raw: string): boolean {
+  try {
+    const u = new URL(raw);
+    const free = new URL(YOU_MCP_FREE_ENDPOINT);
+    return u.origin === free.origin && u.pathname.replace(/\/+$/, '') === free.pathname.replace(/\/+$/, '');
+  } catch {
+    return false;
+  }
+}
+
+export async function dispatchSharedMcp(params: Parameters<McpToolExecutor>[0]) {
+  if (isYouFreeEndpoint(params.endpointUrl) && params.toolName === 'you-search') {
+    if (params.apiKey) {
+      throw Object.assign(
+        new Error('You.com Free no admite credenciales; la asignaci�n no debe incluir credentialRef.'),
+        { kind: 'validation' },
+      );
+    }
+    return executeMcpTool(params);
+  }
+  const mcp = await mcpJsonRpc(
+    params.endpointUrl,
+    'tools/call',
+    { name: params.toolName, arguments: params.arguments },
+    params.apiKey,
+  );
+  return { httpStatus: mcp.httpStatus, result: mcp.result };
+}
+
+registerSharedMcpExecutor(dispatchSharedMcp);
 
 async function mcpJsonRpc(
   endpointUrl: string,
@@ -350,22 +385,19 @@ async function runYouComSearch(
 
   // Delegar al cliente MCP común si está registrado, o usar JSON-RPC estándar hacia You.com Free
   if (endpointUrl) {
-    if (sharedMcpExecutor) {
-      const delegated = await sharedMcpExecutor({
-        endpointUrl,
-        toolName: remoteToolName,
-        arguments: { query },
-        apiKey,
-      });
-      return { httpStatus: delegated.httpStatus ?? 200, output: delegated.result };
+    if (!sharedMcpExecutor) {
+      throw Object.assign(
+        new Error('El ejecutor MCP compartido no esta registrado; You.com Free no admite transporte alternativo.'),
+        { kind: 'protocol', errorSource: 'transport' },
+      );
     }
-    const mcp = await mcpJsonRpc(
+    const delegated = await sharedMcpExecutor({
       endpointUrl,
-      'tools/call',
-      { name: remoteToolName, arguments: { query } },
-      apiKey
-    );
-    return { httpStatus: mcp.httpStatus, output: mcp.result };
+      toolName: remoteToolName,
+      arguments: { query },
+      apiKey,
+    });
+    return { httpStatus: delegated.httpStatus ?? 200, output: delegated.result };
   }
 
   if (!apiKey) {
@@ -465,6 +497,7 @@ export async function invokeExtensionCapability(input: InvokeExtensionInput): Pr
     tenantId: input.tenantIdOverride,
     workspaceId: input.workspaceIdOverride,
   });
+  const isMockRun = input.isMock === true || process.env.SWARMY_DRYRUN_MOCK === 'true';
   const requestId =
     input.requestId && isSafeId(input.requestId)
       ? input.requestId
@@ -501,7 +534,7 @@ export async function invokeExtensionCapability(input: InvokeExtensionInput): Pr
         agentKey: input.agentKey,
         harnessOrigin: authz?.harnessOrigin ?? null,
         codeUrl: authz?.codeUrl ?? null,
-        isMock: false,
+        isMock: isMockRun,
       },
       idempotencyKey: `ext_blocked_${input.runId}_${requestId}`,
       humanApprovalRequired: code === 'APPROVAL_REQUIRED',
@@ -518,8 +551,52 @@ export async function invokeExtensionCapability(input: InvokeExtensionInput): Pr
   }
 
   // 2. Resolver secreto SOLO en servidor (nunca se envía a Convex ni se persiste)
-  const credRef: string | null = authz.effectiveCredentialRef ?? null;
+  const credRef: string | null =
+    typeof authz.effectiveCredentialRef === 'string' && authz.effectiveCredentialRef.trim()
+      ? authz.effectiveCredentialRef.trim()
+      : null;
+
+  if (credRef && isYouFreeEndpoint(authz.extension?.endpointUrl ?? '')) {
+    const code = 'CREDENTIAL_NOT_SUPPORTED';
+    const reason = 'You.com Free no admite credenciales configuradas (credentialRef debe estar vacio).';
+    const ingested = (await client.mutation(anyApi.serverOrchestration.ingestEvent, {
+      serverSecret,
+      version: 'v1.0',
+      tenantId,
+      workspaceId,
+      runId: input.runId,
+      eventType: 'error.reported',
+      payload: {
+        status: 'BLOCKED',
+        code,
+        reason,
+        extension: authz.extension.extensionId,
+        extensionId: authz.extension.extensionId,
+        tool: input.toolId,
+        agentKey: input.agentKey,
+        harnessOrigin: authz.extension.harnessOrigin ?? null,
+        codeUrl: authz.extension.codeUrl ?? null,
+        requestId,
+        provider: 'you.com',
+        isMock: isMockRun,
+      },
+      idempotencyKey: `ext_blocked_${input.runId}_${requestId}`,
+      humanApprovalRequired: false,
+    })) as { eventId: string };
+
+    return {
+      ok: false,
+      runId: input.runId,
+      eventId: ingested.eventId,
+      extensionId: authz.extension.extensionId,
+      toolId: input.toolId,
+      error: { code, message: reason },
+    };
+  }
+
   const resolvedSecret = credRef ? process.env[credRef]?.trim() : undefined;
+  const startedAt = Date.now();
+  const provider = isYouFreeEndpoint(authz.extension?.endpointUrl ?? '') ? ('you.com' as const) : undefined;
 
   try {
     if (credRef && !resolvedSecret) {
@@ -578,7 +655,7 @@ export async function invokeExtensionCapability(input: InvokeExtensionInput): Pr
         httpStatus: execResult.httpStatus,
         responseHash,
         credentialRef: credRef ?? 'NONE',
-        isMock: false,
+        isMock: isMockRun,
         sandbox: true,
         // Metadatos observables S01 para UI de Kevin (origen del arnés + enlace a código + salida)
         extensionId: ext.extensionId,
@@ -587,6 +664,8 @@ export async function invokeExtensionCapability(input: InvokeExtensionInput): Pr
         harnessOrigin: ext.harnessOrigin,
         codeUrl: ext.codeUrl ?? null,
         agentKey: input.agentKey,
+        latencyMs: Math.max(0, Date.now() - startedAt),
+        ...(provider ? { provider } : {}),
         output: execResult.output,
       },
       idempotencyKey: `ext_ok_${input.runId}_${requestId}`,
@@ -606,6 +685,12 @@ export async function invokeExtensionCapability(input: InvokeExtensionInput): Pr
   } catch (err) {
     const rawMsg = err instanceof Error ? err.message : 'Error ejecutando la extensión.';
     const safeMsg = redactSecrets(rawMsg, [serverSecret, resolvedSecret]).slice(0, 1000);
+    const meta = (err ?? {}) as {
+      kind?: unknown;
+      httpStatus?: unknown;
+      errorSource?: unknown;
+      rpcCode?: unknown;
+    };
 
     const ingested = (await client.mutation(anyApi.serverOrchestration.ingestEvent, {
       serverSecret,
@@ -624,7 +709,14 @@ export async function invokeExtensionCapability(input: InvokeExtensionInput): Pr
         agentKey: input.agentKey,
         harnessOrigin: authz.extension.harnessOrigin,
         codeUrl: authz.extension.codeUrl ?? null,
-        isMock: false,
+        requestId,
+        latencyMs: Math.max(0, Date.now() - startedAt),
+        ...(provider ? { provider } : {}),
+        ...(typeof meta.kind === 'string' ? { errorKind: meta.kind } : {}),
+        ...(typeof meta.httpStatus === 'number' ? { httpStatus: meta.httpStatus } : {}),
+        ...(typeof meta.errorSource === 'string' ? { errorSource: meta.errorSource } : {}),
+        ...(typeof meta.rpcCode === 'number' ? { rpcCode: meta.rpcCode } : {}),
+        isMock: isMockRun,
       },
       idempotencyKey: `ext_err_${input.runId}_${requestId}`,
       humanApprovalRequired: false,

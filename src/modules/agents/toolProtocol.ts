@@ -23,18 +23,81 @@ export type ParseToolResult =
   | { kind: 'call'; call: ToolCall };
 
 const TOOL_BLOCK = /```tool[ \t]*\r?\n([\s\S]*?)```/i;
+const FENCED_JSON_BLOCK = /```(?:json)?[ \t]*\r?\n([\s\S]*?)```/gi;
 
 function invalid(error: string): ParseToolResult {
   return { kind: 'invalid', error };
 }
 
+function findBalancedToolJson(text: string): { jsonText: string; start: number; end: number } | null {
+  for (let i = 0; i < text.length; i += 1) {
+    if (text[i] !== '{') continue;
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    for (let j = i; j < text.length; j += 1) {
+      const ch = text[j];
+      if (inString) {
+        if (escaped) {
+          escaped = false;
+        } else if (ch === '\\') {
+          escaped = true;
+        } else if (ch === '"') {
+          inString = false;
+        }
+        continue;
+      }
+      if (ch === '"') {
+        inString = true;
+      } else if (ch === '{') {
+        depth += 1;
+      } else if (ch === '}') {
+        depth -= 1;
+        if (depth === 0) {
+          const candidate = text.slice(i, j + 1);
+          if (/"tool"\s*:/.test(candidate)) {
+            try {
+              const parsed = JSON.parse(candidate);
+              if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && typeof parsed.tool === 'string') {
+                return { jsonText: candidate, start: i, end: j + 1 };
+              }
+            } catch {
+              // Ignorar objetos malformados en prosa y seguir buscando
+            }
+          }
+          break;
+        }
+      }
+    }
+  }
+  return null;
+}
+
+function extractToolCandidate(rawText: string): string | null {
+  const match = TOOL_BLOCK.exec(rawText);
+  if (match) return match[1].trim();
+
+  FENCED_JSON_BLOCK.lastIndex = 0;
+  let fenceMatch: RegExpExecArray | null;
+  while ((fenceMatch = FENCED_JSON_BLOCK.exec(rawText)) !== null) {
+    const candidate = fenceMatch[1].trim();
+    if (candidate.startsWith('{') && /"tool"\s*:/.test(candidate)) {
+      return candidate;
+    }
+  }
+
+  const inline = findBalancedToolJson(rawText);
+  return inline ? inline.jsonText.trim() : null;
+}
+
 export function parseToolCall(rawText: string): ParseToolResult {
-  const match = TOOL_BLOCK.exec(String(rawText ?? ''));
-  if (!match) return { kind: 'none' };
+  const text = String(rawText ?? '');
+  const candidate = extractToolCandidate(text);
+  if (candidate === null) return { kind: 'none' };
 
   let parsed: unknown;
   try {
-    parsed = JSON.parse(match[1].trim());
+    parsed = JSON.parse(candidate);
   } catch {
     return invalid('El bloque de herramienta no contiene JSON válido.');
   }
@@ -66,12 +129,21 @@ export function parseToolCall(rawText: string): ParseToolResult {
   return { kind: 'call', call: { tool: def.name, args } };
 }
 
-/** Quita los bloques de herramienta antes de mostrar/persistir la respuesta. */
+/** Quita los bloques o JSON de herramienta antes de mostrar/persistir la respuesta. */
 export function stripToolBlocks(rawText: string): string {
-  return String(rawText ?? '')
+  let cleaned = String(rawText ?? '')
     .replace(/```tool[ \t]*\r?\n[\s\S]*?```/gi, '')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
+    .replace(/```(?:json)?[ \t]*\r?\n([\s\S]*?)```/gi, (full, inner) =>
+      /"tool"\s*:/.test(String(inner)) ? '' : full
+    );
+
+  for (let i = 0; i < 5; i += 1) {
+    const inline = findBalancedToolJson(cleaned);
+    if (!inline) break;
+    cleaned = cleaned.slice(0, inline.start) + cleaned.slice(inline.end);
+  }
+
+  return cleaned.replace(/\n{3,}/g, '\n\n').trim();
 }
 
 function renderArgs(def: AgentToolDef, harnessType?: string | null): string {

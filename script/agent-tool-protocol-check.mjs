@@ -119,7 +119,9 @@ test('toolsForAgent: orquestador ve las suyas; arnés solo list/assign', () => {
     'assign_activity',
     'get_activity_result',
     'get_my_intention',
+    'invoke_extension',
     'list_activities',
+    'list_extensions',
     'set_my_intention',
   ]);
   assert.equal(orchestrator.includes('get_my_intention'), false);
@@ -207,4 +209,22 @@ test('set_my_intention requiere aprobación (no es escritura directa)', () => {
   assert.equal(isDirectWrite('set_my_intention'), false);
   assert.equal(isDirectWrite('set_strategy'), true);
   assert.equal(isDirectWrite('set_harness_intention'), true);
+});
+
+test('parseToolCall acepta JSON plano de herramienta y stripToolBlocks lo limpia', () => {
+  const raw =
+    'Consultando la URL solicitada.\n{"tool":"invoke_extension","arguments":{"extensionId":"ext-ivan-fetch","toolId":"fetch_url","input":{"url":"https://example.com"}}}';
+  const parsed = parseToolCall(raw);
+  assert.equal(parsed.kind, 'call');
+  if (parsed.kind !== 'call') return;
+  assert.equal(parsed.call.tool, 'invoke_extension');
+  assert.equal(parsed.call.args.extensionId, 'ext-ivan-fetch');
+  assert.equal(stripToolBlocks(raw), 'Consultando la URL solicitada.');
+  assert.deepEqual(parseToolCall('{"status":"ok","items":2}'), { kind: 'none' });
+});
+
+test('isToolAllowedForAgent habilita list_extensions e invoke_extension en arneses pero bloquea propose_extension_write', () => {
+  assert.equal(isToolAllowedForAgent('list_extensions', 'support'), true);
+  assert.equal(isToolAllowedForAgent('invoke_extension', 'support'), true);
+  assert.equal(isToolAllowedForAgent('propose_extension_write', 'support'), false);
 });

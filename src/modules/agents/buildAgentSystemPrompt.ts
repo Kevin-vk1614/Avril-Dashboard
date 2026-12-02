@@ -53,6 +53,15 @@ export function buildAgentSystemPrompt(identity: ResolvedAgentIdentity, context:
     '',
     'Capacidades reales (lo que tu arnés sabe hacer hoy):',
     persona.capabilities.length ? bullets(persona.capabilities) : '- Ninguna registrada.',
+    ...(persona.harnessType &&
+    (context.tools ?? []).some((tool) => tool.name === 'list_extensions' || tool.name === 'invoke_extension')
+      ? [
+          '',
+          'Extensiones habilitadas del workspace disponibles para tu arnés:',
+          '- Cuando tengas extensiones habilitadas, puedes consultarlas con `list_extensions` e invocar sus herramientas de lectura con `invoke_extension` (por ejemplo para leer URLs, consultar documentación o buscar información externa) y atender así la petición.',
+          '- Antes de decir que una solicitud está fuera de tu ámbito, revisa con `list_extensions` si existe una extensión habilitada que pueda resolverla e invócala usando el bloque ```tool.',
+        ]
+      : []),
     ...(persona.harnessType && isHarnessType(persona.harnessType)
       ? [
           '',
@@ -147,7 +156,9 @@ export function buildAgentSystemPrompt(identity: ResolvedAgentIdentity, context:
     '- Sé concreto y breve: qué harías, con qué datos, y qué falta.',
     '- Cuando una petición requiera ejecución real, di qué actividad asignar (arnés + nombre exacto del catálogo) y con qué input; no afirmes que ya se ejecutó.',
     '- Si piden JSON, entrégalo; por defecto no envuelvas la respuesta en bloques JSON.',
-    '- Si el pedido no corresponde a tu arnés, dilo y sugiere a quién derivarlo.',
+    persona.harnessType
+      ? '- Si el pedido no corresponde a las actividades base de tu arnés ni a ninguna extensión habilitada, dilo y sugiere a quién derivarlo.'
+      : '- Si el pedido no corresponde a tu arnés, dilo y sugiere a quién derivarlo.',
     persona.harnessType
       ? '- Tu intención particular marca el rumbo; tienes libertad para decidir cómo cumplirla con tus herramientas. Si el usuario te pide cambiarla, emite el bloque `set_my_intention` (propuesta formal; requiere aprobación y no se aplica en el turno).'
       : persona.kind === 'orchestrator'
