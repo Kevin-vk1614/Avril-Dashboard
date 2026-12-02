@@ -57,6 +57,19 @@ export type ExtensionRun = {
   codeUrl?: string;
   httpStatus?: number;
   code?: string;
+  /** Proveedor que atendió la llamada (p. ej. 'you.com'). Solo si el backend lo envía. */
+  provider?: string;
+  /** Clasificación del error (p. ej. 'rate_limited', 'auth', 'protocol'). Solo si el backend la envía. */
+  errorKind?: string;
+  /** Origen del error (p. ej. 'provider', 'mcp', 'gateway'). Solo si el backend lo envía. */
+  errorSource?: string;
+  /** Código JSON-RPC cuando existe. */
+  rpcCode?: number | string;
+  /** Correlación con el proveedor (p. ej. search_uuid). */
+  requestId?: string;
+  latencyMs?: number;
+  /** Aclaración cuando el estado mostrado difiere del evento (p. ej. HTTP 200 con error del proveedor). */
+  note?: string;
   /** Resultado real (ya sin secretos y truncado). Solo si status === 'ok'. */
   output?: string;
   /** Error real (ya sin secretos y truncado). Solo si status !== 'ok'. */
@@ -148,6 +161,7 @@ function ms(iso: string): number {
 /**
  * Extrae de los eventos las ejecuciones de EXTENSIONES de un agente.
  * - tool.call.completed + payload.extensionId   -> ok (resultado real en payload.output)
+ *     …salvo que traiga payload.errorKind o payload.isError === true -> failed (p. ej. rate_limited con HTTP 200)
  * - error.reported (BLOCKED)                    -> blocked (rechazada: deshabilitada/permisos/aprobación)
  * - error.reported (otro) / tool.call.failed    -> failed
  * Ignora eventos de otros agentes o que no sean de extensiones. Más reciente primero.
@@ -162,9 +176,18 @@ export function extensionRunsFromEvents(events: RunEventLike[], agentKey: string
     if (!extensionId) continue;
     if (str(p.agentKey) !== agentKey) continue;
 
+    const errorKind = str(p.errorKind);
     let status: ExtensionRunStatus | null = null;
-    if (e.type === 'tool.call.completed') status = 'ok';
-    else if (e.type === 'tool.call.failed') status = 'failed';
+    let note: string | undefined;
+    if (e.type === 'tool.call.completed') {
+      // Un "completed" que trae un error clasificado NO es un éxito (p. ej. rate_limited con HTTP 200).
+      if (errorKind || p.isError === true) {
+        status = 'failed';
+        note = 'El servidor respondió sin error de transporte, pero el proveedor reportó un error.';
+      } else {
+        status = 'ok';
+      }
+    } else if (e.type === 'tool.call.failed') status = 'failed';
     else if (e.type === 'error.reported') {
       status = String(p.status ?? '').toUpperCase() === 'BLOCKED' ? 'blocked' : 'failed';
     }
@@ -177,6 +200,12 @@ export function extensionRunsFromEvents(events: RunEventLike[], agentKey: string
 
     const origin = p.isMock === true ? 'mock' : p.isMock === false ? 'real' : 'unknown';
     const httpStatus = typeof p.httpStatus === 'number' ? p.httpStatus : undefined;
+    const rpcCode =
+      typeof p.rpcCode === 'number' ? p.rpcCode : str(p.rpcCode) !== undefined ? redactText(str(p.rpcCode) as string) : undefined;
+    const clean = (v: unknown): string | undefined => {
+      const t = str(v);
+      return t ? truncate(redactText(t), 120) : undefined;
+    };
 
     runs.push({
       id,
@@ -192,9 +221,20 @@ export function extensionRunsFromEvents(events: RunEventLike[], agentKey: string
       codeUrl: safeHttpUrl(p.codeUrl),
       httpStatus,
       code: str(p.code),
+      provider: clean(p.provider),
+      errorKind: clean(errorKind),
+      errorSource: clean(p.errorSource),
+      rpcCode,
+      requestId: clean(p.requestId),
+      latencyMs: typeof p.latencyMs === 'number' && Number.isFinite(p.latencyMs) ? Math.round(p.latencyMs) : undefined,
+      note,
       ...(status === 'ok'
         ? { output: safeDisplay(p.output) }
-        : { error: truncate(redactText(str(p.reason) ?? str(p.error) ?? 'Sin detalle del error.')) }),
+        : {
+            error: truncate(
+              redactText(str(p.reason) ?? str(p.error) ?? str(p.errorMessage) ?? (errorKind ? `Error del proveedor: ${errorKind}` : 'Sin detalle del error.'))
+            ),
+          }),
     });
   }
 

@@ -21,6 +21,7 @@ import {
   safeHttpUrl,
 } from '@/src/lib/agentExtensionsView';
 import type { ExtensionItem, ExtensionRun, IntentionsLike, RunEventLike } from '@/src/lib/agentExtensionsView';
+import { simulatedRunEvents } from '@/src/lib/agentExtensionsFixtures';
 
 const DASHBOARD_TOKEN = process.env.NEXT_PUBLIC_DASHBOARD_APP_TOKEN ?? '';
 const EXT_API = '/api/orchestration/swarmy/extensions';
@@ -368,11 +369,67 @@ const RUN_STATUS: Record<ExtensionRun['status'], { label: string; tone: 'success
   blocked: { label: 'Rechazada', tone: 'warning' },
 };
 
+function RunCard({ r }: { r: ExtensionRun }) {
+  const st = RUN_STATUS[r.status];
+  return (
+    <div className="rounded-xl border border-border/60 bg-background/40 p-2.5">
+      <div className="flex flex-wrap items-center gap-1">
+        <span className="font-mono text-xs text-foreground">{r.tool}</span>
+        <Pill label={st.label} tone={st.tone} />
+        <OriginPill origin={r.origin} />
+        {typeof r.httpStatus === 'number' && <Pill label={`HTTP ${r.httpStatus}`} tone="neutral" />}
+        {r.errorKind && <Pill label={r.errorKind} tone="danger" title="Clasificación del error" />}
+      </div>
+      <p className="mt-1 text-[11px] text-muted-foreground">
+        {r.extensionName}
+        {r.provider ? ` · proveedor ${r.provider}` : ''}
+        {r.harnessOrigin ? ` · ${r.harnessOrigin}` : ''} · {new Date(r.at).toLocaleTimeString()}
+        {r.codeUrl && (
+          <>
+            {' · '}
+            <ExternalLink href={r.codeUrl}>código</ExternalLink>
+          </>
+        )}
+      </p>
+      {(r.errorSource || r.rpcCode !== undefined || r.code || typeof r.latencyMs === 'number') && (
+        <p className="text-[11px] text-muted-foreground">
+          {[
+            r.errorSource ? `origen del error: ${r.errorSource}` : null,
+            r.rpcCode !== undefined ? `RPC ${r.rpcCode}` : null,
+            r.code ? `código ${r.code}` : null,
+            typeof r.latencyMs === 'number' ? `${r.latencyMs} ms` : null,
+          ]
+            .filter(Boolean)
+            .join(' · ')}
+        </p>
+      )}
+      <p className="font-mono text-[10px] text-muted-foreground">
+        run {r.runId}
+        {r.requestId ? ` · request ${r.requestId}` : ''}
+      </p>
+      {r.note && <p className="mt-1 text-[11px] text-amber-200">{r.note}</p>}
+      {r.output !== undefined && r.output !== '' && (
+        <pre className="mt-1.5 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-surface/50 p-2 font-mono text-[11px] text-emerald-200">
+          {r.output}
+        </pre>
+      )}
+      {r.error !== undefined && (
+        <pre className="mt-1.5 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-surface/50 p-2 font-mono text-[11px] text-rose-300">
+          {r.code ? `[${r.code}] ` : ''}
+          {r.error}
+        </pre>
+      )}
+    </div>
+  );
+}
+
 function RunsTab({ agentKey }: { agentKey: string }) {
   const [runs, setRuns] = useState<ExtensionRun[]>([]);
   const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading');
   const [notice, setNotice] = useState('');
   const [tick, setTick] = useState(0); // refresco manual
+  const [showSimulated, setShowSimulated] = useState(false);
+  const simulated = useMemo(() => extensionRunsFromEvents(simulatedRunEvents(agentKey), agentKey), [agentKey]);
 
   useEffect(() => {
     let active = true;
@@ -435,12 +492,36 @@ function RunsTab({ agentKey }: { agentKey: string }) {
     </button>
   );
 
+  const simulatedButton = (
+    <button
+      type="button"
+      onClick={() => setShowSimulated((v) => !v)}
+      className="rounded-full border border-border/70 bg-surface/60 px-3 py-1 text-xs font-heading text-muted-foreground hover:text-foreground"
+    >
+      {showSimulated ? 'Ocultar ejemplo simulado' : 'Ver ejemplo simulado'}
+    </button>
+  );
+  const simulatedBlock = showSimulated && (
+    <div className="space-y-2 rounded-xl border border-amber-500/30 bg-amber-500/5 p-2">
+      <p className="text-[11px] font-heading text-amber-200">
+        EJEMPLO SIMULADO — no son ejecuciones reales ni se llamó a ningún proveedor.
+      </p>
+      {simulated.map((r) => (
+        <RunCard key={r.id} r={r} />
+      ))}
+    </div>
+  );
+
   if (state === 'loading') return <p className="text-xs text-muted-foreground">Cargando runs…</p>;
   if (state === 'error') {
     return (
       <div className="space-y-2">
         <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-2 py-1.5 text-[11px] text-amber-200">{notice}</p>
-        {refreshButton}
+        <div className="flex flex-wrap gap-2">
+          {refreshButton}
+          {simulatedButton}
+        </div>
+        {simulatedBlock}
       </div>
     );
   }
@@ -449,8 +530,12 @@ function RunsTab({ agentKey }: { agentKey: string }) {
     <div className="space-y-2">
       <div className="flex items-center justify-between gap-2">
         <p className="text-[10px] text-muted-foreground">Se actualiza cada 20 s.</p>
-        {refreshButton}
+        <div className="flex flex-wrap gap-2">
+          {refreshButton}
+          {simulatedButton}
+        </div>
       </div>
+      {simulatedBlock}
       {notice && (
         <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-2 py-1.5 text-[11px] text-amber-200">{notice}</p>
       )}
@@ -459,41 +544,9 @@ function RunsTab({ agentKey }: { agentKey: string }) {
           Este agente aún no tiene ejecuciones de extensiones. Habilita una y pídele por chat que la use.
         </p>
       )}
-      {runs.map((r) => {
-        const st = RUN_STATUS[r.status];
-        return (
-          <div key={r.id} className="rounded-xl border border-border/60 bg-background/40 p-2.5">
-            <div className="flex flex-wrap items-center gap-1">
-              <span className="font-mono text-xs text-foreground">{r.tool}</span>
-              <Pill label={st.label} tone={st.tone} />
-              <OriginPill origin={r.origin} />
-              {typeof r.httpStatus === 'number' && <Pill label={`HTTP ${r.httpStatus}`} tone="neutral" />}
-            </div>
-            <p className="mt-1 text-[11px] text-muted-foreground">
-              {r.extensionName}
-              {r.harnessOrigin ? ` · ${r.harnessOrigin}` : ''} · {new Date(r.at).toLocaleTimeString()}
-              {r.codeUrl && (
-                <>
-                  {' · '}
-                  <ExternalLink href={r.codeUrl}>código</ExternalLink>
-                </>
-              )}
-            </p>
-            <p className="font-mono text-[10px] text-muted-foreground">run {r.runId}</p>
-            {r.output !== undefined && r.output !== '' && (
-              <pre className="mt-1.5 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-surface/50 p-2 font-mono text-[11px] text-emerald-200">
-                {r.output}
-              </pre>
-            )}
-            {r.error !== undefined && (
-              <pre className="mt-1.5 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-surface/50 p-2 font-mono text-[11px] text-rose-300">
-                {r.code ? `[${r.code}] ` : ''}
-                {r.error}
-              </pre>
-            )}
-          </div>
-        );
-      })}
+      {runs.map((r) => (
+        <RunCard key={r.id} r={r} />
+      ))}
       <p className="text-[10px] text-muted-foreground">Los secretos se ocultan en argumentos, resultados y errores.</p>
     </div>
   );

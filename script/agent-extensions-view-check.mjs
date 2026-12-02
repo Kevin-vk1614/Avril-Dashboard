@@ -11,6 +11,7 @@ import {
   safeDisplay,
   safeHttpUrl,
 } from '../src/lib/agentExtensionsView.ts';
+import { simulatedRunEvents } from '../src/lib/agentExtensionsFixtures.ts';
 
 const ev = (type, payload, s = 0, extra = {}) => ({
   _id: `e${s}${type}`,
@@ -130,4 +131,60 @@ test('pickIntent prefiere la del arnés y cae a la estratégica', () => {
 
 test('redactText no toca texto normal', () => {
   assert.equal(redactText('Resultado correcto de la búsqueda'), 'Resultado correcto de la búsqueda');
+});
+
+test('completed con errorKind (rate_limited con HTTP 200) se muestra como error, no como éxito', () => {
+  const [r] = extensionRunsFromEvents(
+    [ev('tool.call.completed', { extensionId: 'ext-valeria-youcom', tool: 'you-search', agentKey: 'b2b', httpStatus: 200, errorKind: 'rate_limited', errorSource: 'provider', output: { x: 1 } })],
+    'b2b'
+  );
+  assert.equal(r.status, 'failed');
+  assert.equal(r.httpStatus, 200);
+  assert.equal(r.errorKind, 'rate_limited');
+  assert.equal(r.output, undefined);
+  assert.match(r.error, /rate_limited/);
+  assert.ok(r.note);
+});
+
+test('completed con isError true también es error', () => {
+  const [r] = extensionRunsFromEvents([ev('tool.call.completed', { extensionId: 'x', tool: 't', agentKey: 'b2b', isError: true })], 'b2b');
+  assert.equal(r.status, 'failed');
+});
+
+test('extrae provider, errorKind, errorSource, rpcCode, requestId y latencia cuando existen', () => {
+  const [r] = extensionRunsFromEvents(
+    [ev('error.reported', { status: 'FAILED', extensionId: 'x', tool: 'you-search', agentKey: 'b2b', provider: 'you.com', errorKind: 'auth', errorSource: 'provider', rpcCode: -32001, requestId: 'abc-1', latencyMs: 120.4, httpStatus: 401, reason: 'no autorizado' })],
+    'b2b'
+  );
+  assert.equal(r.provider, 'you.com');
+  assert.equal(r.errorKind, 'auth');
+  assert.equal(r.errorSource, 'provider');
+  assert.equal(r.rpcCode, -32001);
+  assert.equal(r.requestId, 'abc-1');
+  assert.equal(r.latencyMs, 120);
+  assert.equal(r.status, 'failed');
+});
+
+test('campos opcionales ausentes quedan undefined (no se inventan)', () => {
+  const [r] = extensionRunsFromEvents([ev('tool.call.completed', { extensionId: 'x', tool: 't', agentKey: 'b2b', output: 1 })], 'b2b');
+  for (const k of ['provider', 'errorKind', 'errorSource', 'rpcCode', 'requestId', 'latencyMs', 'note']) assert.equal(r[k], undefined);
+});
+
+test('los metadatos nuevos tampoco filtran secretos', () => {
+  const [r] = extensionRunsFromEvents(
+    [ev('error.reported', { status: 'FAILED', extensionId: 'x', tool: 't', agentKey: 'b2b', requestId: 'token=supersecreto999', errorSource: 'Bearer abcdefghijkl123', reason: 'x' })],
+    'b2b'
+  );
+  assert.doesNotMatch(JSON.stringify(r), /supersecreto999|abcdefghijkl123/);
+});
+
+test('ejemplo simulado: 4 casos, todos mock, sin proveedor alternativo', () => {
+  const runs = extensionRunsFromEvents(simulatedRunEvents('b2b'), 'b2b');
+  assert.equal(runs.length, 4);
+  assert.ok(runs.every((r) => r.origin === 'mock'));
+  assert.deepEqual(runs.map((r) => r.status).sort(), ['blocked', 'failed', 'failed', 'ok']);
+  assert.ok(runs.some((r) => r.errorKind === 'rate_limited' && r.httpStatus === 200 && r.status === 'failed'));
+  assert.ok(runs.some((r) => r.errorKind === 'auth' && r.status === 'failed'));
+  assert.ok(runs.some((r) => r.status === 'blocked' && r.code === 'EXTENSION_DISABLED'));
+  assert.ok(!JSON.stringify(runs).toLowerCase().includes('brave'));
 });

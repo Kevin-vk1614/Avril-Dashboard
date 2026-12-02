@@ -23,6 +23,18 @@ Un run de extensión es un evento de `orchestratorEvents` con `payload.extension
 
 > Esta rama **no incluye** el backend. Hasta que el PR de Alejandro esté en `feat/swarmy-s01`, las pestañas Extensions/Runs muestran el aviso «El backend de extensiones … todavía no está en esta rama».
 
+## Casos que distingue Runs
+| Caso | Cómo se muestra |
+|---|---|
+| Éxito (`tool.call.completed`) | OK + resultado saneado |
+| `completed` con `errorKind` o `isError` (p. ej. `rate_limited` con HTTP 200) | **Error** (nunca éxito), con aclaración |
+| Error de autenticación / MCP / proveedor (`error.reported` ≠ BLOCKED) | Error + `errorKind`, `errorSource`, `rpcCode`, HTTP |
+| Extensión deshabilitada / sin permiso (`error.reported` BLOCKED) | Rechazada |
+
+Campos opcionales que se muestran si el backend los envía (no se inventan): `provider`, `errorKind`, `errorSource`, `rpcCode`, `requestId`, `latencyMs`. No se cambió el contrato del backend.
+
+**Ejemplo simulado:** el botón «Ver ejemplo simulado» (pestaña Runs) muestra 4 eventos de muestra bajo un aviso explícito, sin red ni escritura. No simula ningún proveedor alternativo.
+
 ## Seguridad
 - Secretos: se ocultan por nombre de clave (`api_key`, `token`, `password`, `authorization`, `credentialRef`…) y por patrón en texto (`sk-…`, `Bearer …`, `token=…`). La UI nunca recibe valores de credenciales (el backend solo expone `hasCredentialRef`).
 - Enlaces: solo `http(s)`; abren con `rel="noopener noreferrer"`.
