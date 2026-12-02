@@ -314,17 +314,23 @@ function ExtensionsTab({
               disabled={busy[ext.extensionId]}
               onClick={() => void toggle(ext)}
               className={cn(
-                'relative h-6 w-11 shrink-0 rounded-full border transition-colors disabled:opacity-50',
-                ext.enabled ? 'border-emerald-500/40 bg-emerald-500/30' : 'border-border/70 bg-surface/60'
+                'flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-heading transition-colors disabled:opacity-50',
+                ext.enabled
+                  ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-200'
+                  : 'border-border/70 bg-surface/60 text-muted-foreground hover:text-foreground'
               )}
             >
               <span
-                className={cn(
-                  'absolute top-0.5 h-4.5 w-4.5 rounded-full bg-foreground transition-all',
-                  ext.enabled ? 'left-[22px]' : 'left-0.5'
-                )}
-                style={{ height: 18, width: 18 }}
+                aria-hidden
+                style={{
+                  display: 'inline-block',
+                  width: 8,
+                  height: 8,
+                  borderRadius: 9999,
+                  backgroundColor: ext.enabled ? '#34d399' : '#9ca3af',
+                }}
               />
+              {busy[ext.extensionId] ? '…' : ext.enabled ? 'Deshabilitar' : 'Habilitar'}
             </button>
           </div>
           {ext.description && <p className="mt-1.5 text-[11px] text-muted-foreground">{ext.description}</p>}
