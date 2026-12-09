@@ -4,8 +4,8 @@
 - **Rama:** `prueba-s01-final` · **Commit:** `6277736`
 - **Fecha:** 2026-12-08 / 2026-12-09
 - **Entorno:** worker local contra Convex `next-ox-775…`, tenant `AVRIL_STAGING_TENANT`, workspace `ws_staging_01` (confirmar que es el entorno de prueba autorizado), datos sintéticos. No se tocó producción. Sin credenciales en este documento.
-- **Repositorio:** https://github.com/Avril-Systems/Avril-Dashboard/tree/prueba-s01-final (rama `prueba-s01-final`)
-- **Commit del código probado:** `6277736` · **Commit de este documento:** `<PEGAR_HASH_TRAS_EL_COMMIT>`
+- **Repositorio (fork de Kevin):** https://github.com/Kevin-vk1614/Avril-Dashboard/tree/prueba-s01-final (rama `prueba-s01-final`; sin permiso de escritura en `Avril-Systems/Avril-Dashboard`, error 403)
+- **Commit del código probado:** `6277736` · **Commit de este documento:** el que indica el enlace de entrega
 
 ## 1. Qué es
 
