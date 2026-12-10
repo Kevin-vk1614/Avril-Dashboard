@@ -110,7 +110,7 @@ npm run harness:worker:once       # procesa la cola y termina
 node script/harness-worker.mjs --once --harness=support   # solo Soporte
 
 # Pruebas automáticas
-npm run harness:check             # catálogo, adaptadores, normalización (13 tests)
+npm run harness:check             # catálogo, adaptadores, normalización (13 tests; 15 tras actualizar con main)
 cd harness/original/support && npm test    # arnés de Soporte (60 tests)
 
 # Un ticket sin Dashboard
@@ -171,3 +171,20 @@ Observaciones: el 2026-12-08 se arrancó una vez el worker completo (`npm run ha
 - El input de la actividad se guarda y se muestra sin enmascarar: no asignar tickets reales sin anonimizarlos. Los datos de prueba son sintéticos; para tickets reales usar `scripts/anonymize-jsonl.js` y revisar a mano.
 - Conectar/desconectar depende del conector Enterprise (servicio externo, otro repo). Para desbloquear: `ENTERPRISE_CONNECTOR_URL` y `ENTERPRISE_CONNECTOR_TOKEN` de un conector de staging autorizado (o levantar el de LaunchHermes con un token de prueba propio). Sugerencia: el diálogo *Add Agent* muestra el mismo texto ("No hay seats Enterprise listos") cuando falta configuración y cuando no hay seats; conviene distinguirlos.
 - Avril Lab MCP (opcional): **no implementado**; queda como opcional pendiente.
+
+## 9. Revalidación tras actualizar la rama con `main` (2026-12-09)
+
+Por indicación del ingeniero se integró `origin/main` en `prueba-s01-final` conservando el trabajo local (stash `stash@{0}` creado antes y conservado como respaldo).
+
+| Paso | Resultado |
+|---|---|
+| `git merge origin/main` | 10 archivos en conflicto, **ninguno del arnés de Soporte** (`agents/office/page.tsx`, `api/chat/respond/route.ts`, `convex/schema.ts`, `script/agent-tool-protocol-check.mjs`, `script/mcp-client-tests.mjs`, `src/lib/mcpClient.ts`, `src/modules/agents/{buildAgentSystemPrompt,executeAgentTool,toolCatalog,toolProtocol}.ts`). En todos se tomó la versión de `main` (superconjunto de lo que exportaba/definía la rama). Commit del merge: `8d864d1` |
+| `npm run typecheck` tras el merge | 70 errores, todos en `convex/serverOrchestration.ts` (bloque de extensiones S01 y tipos de evento que `main` ya no tiene). Se alineó el archivo con `main`: commit `359eb1c`. Después: **sin errores** |
+| `npm run harness:check` | **PASS 15/15** (antes 13: `main` añadió el arnés de Research; el catálogo pasó a 5 arneses y 14 actividades). Las pruebas de Soporte siguen en PASS |
+| Suite del arnés de Soporte (`harness/original/support`, `npm test`) | **PASS 60/60** |
+| Pruebas de punta a punta (Dashboard + worker + Runs): ticket, `incident_triage`, conectar/desconectar | **PENDIENTES**: falta confirmar con el ingeniero qué deployment de Convex usar y si ya tiene el esquema de `main`. No se desplegó nada |
+
+Consecuencias del merge:
+- La línea S01 de extensiones (tabla `extensionRegistry`, `propose_extension_write`, ejecutores de You.com en `src/lib/`) queda sin uso en la rama: `main` la sustituyó por el modelo `extensions`. No afecta al arnés de Soporte.
+- `main` ya incluye los endpoints `agents/connect`, `agents/disconnect` y `agents/available`; la prueba 7 se puede reintentar, y seguirá bloqueada mientras falte el conector Enterprise.
+- Commit de este documento tras la revalidación: el que indique el enlace de entrega.
