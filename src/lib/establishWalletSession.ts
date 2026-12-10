@@ -1,34 +1,15 @@
 'use client';
 
-import { BrowserProvider } from 'ethers';
+/**
+ * Puente entre la UI y la capa SIWE (F1).
+ *
+ * Conserva la API pública que ya usaban WaaPProvider y las páginas, pero por
+ * dentro ya no construye mensajes ni firma por su cuenta: resuelve un
+ * `WalletSigner` y delega en `establishSiweSession`.
+ */
 
-function authMessage(nonce: string) {
-  return `Avril Dashboard auth nonce: ${nonce}`;
-}
-
-async function signMessage(address: string, message: string): Promise<string> {
-  const waap = window.waap;
-  if (waap?.request) {
-    try {
-      const sig = await waap.request({
-        method: 'personal_sign',
-        params: [message, address],
-      });
-      if (typeof sig === 'string' && sig.length > 0) return sig;
-    } catch {
-      // fall through to ethers
-    }
-  }
-
-  const ethereum = (window as Window & { ethereum?: unknown }).ethereum;
-  if (!ethereum) {
-    throw new Error('No wallet available to sign the session message.');
-  }
-
-  const provider = new BrowserProvider(ethereum as never);
-  const signer = await provider.getSigner();
-  return signer.signMessage(message);
-}
+import { establishSiweSession } from '@/src/lib/siwe/client';
+import { resolveSigner } from '@/src/lib/wallet/registry';
 
 export type WalletSession = {
   address: string;
@@ -53,60 +34,38 @@ export async function fetchWalletSession(): Promise<WalletSession | null> {
   };
 }
 
-export async function establishWalletSession(address: string): Promise<void> {
-  const normalized = address.toLowerCase();
-
-  const existing = await fetchWalletSession();
-  if (existing?.address === normalized) return;
-
-  const nonceRes = await fetch('/api/auth/nonce', { credentials: 'include' });
-  if (!nonceRes.ok) {
-    throw new Error('Could not start wallet sign-in. Is DASHBOARD_SESSION_SECRET configured?');
-  }
-
-  const { nonce } = (await nonceRes.json()) as { nonce?: string };
-  if (!nonce) throw new Error('Auth nonce missing from server.');
-
-  const message = authMessage(nonce);
-  const signature = await signMessage(normalized, message);
-
-  const sessionRes = await fetch('/api/auth/session', {
-    method: 'POST',
-    credentials: 'include',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ address: normalized, signature }),
-  });
-
-  if (!sessionRes.ok) {
-    const err = (await sessionRes.json().catch(() => null)) as { error?: string } | null;
-    throw new Error(err?.error || 'Wallet signature was rejected.');
-  }
-}
-
 export async function clearWalletSession(): Promise<void> {
   await fetch('/api/auth/session', { method: 'DELETE', credentials: 'include' });
+}
+
+/**
+ * Autentica la wallet con SIWE. `address` es la dirección ya conectada por la
+ * UI; si no se pasa, el firmante la resuelve.
+ */
+export async function establishWalletSession(address?: string): Promise<void> {
+  const normalized = address?.toLowerCase();
+  const existing = await fetchWalletSession();
+  if (normalized && existing?.address === normalized) return;
+
+  const signer = resolveSigner();
+  if (!signer) {
+    throw new Error('No hay ninguna wallet disponible en este navegador.');
+  }
+
+  await establishSiweSession(signer, normalized ? { address: normalized } : {});
 }
 
 export async function resolveConnectedWalletAddress(fallbackAddress?: string | null): Promise<string> {
   const fromFallback = (fallbackAddress || '').toLowerCase();
   if (fromFallback) return fromFallback;
 
-  try {
-    const accounts = await window.waap?.request?.({ method: 'eth_requestAccounts' });
-    const addr = Array.isArray(accounts) ? String(accounts[0] || '').toLowerCase() : '';
-    if (addr) return addr;
-  } catch {
-    const ethAccounts = await (window as Window & { ethereum?: { request: (args: { method: string }) => Promise<unknown> } }).ethereum?.request?.({
-      method: 'eth_requestAccounts',
-    });
-    const addr = Array.isArray(ethAccounts) ? String(ethAccounts[0] || '').toLowerCase() : '';
-    if (addr) return addr;
-  }
+  const signer = resolveSigner();
+  if (signer) return signer.getAddress();
 
   throw new Error('Wallet connected but no address was returned. Try again.');
 }
 
-/** WaaP connect + SIWE message sign + server session cookie */
+/** Conecta la wallet (login del proveedor) y luego abre sesión SIWE. */
 export async function signInWithWallet(login: () => Promise<void>, fallbackAddress?: string | null): Promise<string> {
   await login();
   const address = await resolveConnectedWalletAddress(fallbackAddress);

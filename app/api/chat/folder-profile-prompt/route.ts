@@ -57,7 +57,7 @@ type VeniceResult =
 async function callVeniceChat(messages: Array<{ role: 'system' | 'user'; content: string }>): Promise<VeniceResult> {
   const veniceRaw = process.env.VENICE_INFERENCE_KEY ?? process.env.VENICE_ADMIN_KEY;
   const veniceUrl = process.env.VENICE_INFERENCE_URL || 'https://api.venice.ai/api/v1/chat/completions';
-  const veniceModel = process.env.VENICE_MODEL || 'venice-uncensored';
+  const veniceModel = process.env.VENICE_MODEL || 'deepseek-v4-1-flash-1017';
 
   if (!veniceRaw) {
     return {

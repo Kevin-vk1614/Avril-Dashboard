@@ -27,9 +27,8 @@ export const avrilHeatmapPalette = [
 ] as const;
 
 export const avrilTechStack = [
-  { name: 'OpenClaw', version: 'Live' },
   { name: 'Human.tech', version: 'Identity' },
-  { name: '3-Swarm', version: 'Guardrails' },
+  { name: 'ERC-8004', version: 'Agent registry' },
 ] as const;
 
 export const avrilShaderDefaults = {

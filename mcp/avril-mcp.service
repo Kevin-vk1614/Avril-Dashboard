@@ -1,0 +1,21 @@
+[Unit]
+Description=Avril MCP (read-only control plane)
+After=network.target
+
+[Service]
+Type=simple
+User=gerry
+Group=gerry
+WorkingDirectory=/home/gerry/avril-mcp
+EnvironmentFile=/home/gerry/avril-mcp/mcp.env
+ExecStart=/usr/bin/node /home/gerry/avril-mcp/avril-mcp.mjs
+Restart=always
+RestartSec=2
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=read-only
+ProtectSystem=strict
+ReadWritePaths=/home/gerry/avril-mcp
+
+[Install]
+WantedBy=multi-user.target

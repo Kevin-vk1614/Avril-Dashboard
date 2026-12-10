@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { getClientIp, hitRateLimit, requireDashboardToken } from '@/src/lib/apiSecurity';
 import { healOrchestrationSessionNames, listOrchestrationSessions } from '@/src/lib/convexServer';
 import { ORCHESTRATION_DEMO_SHARED_ORG } from '@/src/lib/orchestrationDemoScope';
+import { orgRequiredResponse, readActiveOrg } from '@/src/lib/orgSession';
 
 export async function GET(req: Request) {
   try {
@@ -30,7 +31,11 @@ export async function GET(req: Request) {
       /* heal must not block listing */
     }
 
+    const org = readActiveOrg(req);
+    if (!org) return orgRequiredResponse();
+
     const sessions = await listOrchestrationSessions({
+      organizationId: org.organizationId,
       limit: Number.isFinite(limit) ? limit : 50,
     });
 

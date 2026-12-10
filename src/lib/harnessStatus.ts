@@ -27,6 +27,7 @@ export const EXPECTED_HARNESSES = [
   { key: 'b2b', label: 'B2B' },
   { key: 'prospecting', label: 'Prospección' },
   { key: 'marketing', label: 'Marketing' },
+  { key: 'research', label: 'Investigación' },
 ] as const;
 
 export type HarnessView = {

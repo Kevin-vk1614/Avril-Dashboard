@@ -4,11 +4,13 @@ type GlassPanelProps = {
   className?: string;
   children: React.ReactNode;
   showBrandLine?: boolean;
+  style?: React.CSSProperties;
 };
 
-export function GlassPanel({ className, children, showBrandLine = true }: GlassPanelProps) {
+export function GlassPanel({ className, children, showBrandLine = true, style }: GlassPanelProps) {
   return (
     <div
+      style={style}
       className={cn(
         'relative overflow-hidden rounded-2xl border border-border/70',
         'bg-surface/60 backdrop-blur-xl',

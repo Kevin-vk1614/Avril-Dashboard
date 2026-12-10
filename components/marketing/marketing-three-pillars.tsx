@@ -1,12 +1,12 @@
 'use client';
 
-import { Radar, Sparkles, Rocket } from 'lucide-react';
+import { Activity, Compass, Network, Sparkles } from 'lucide-react';
 import { useLanguage } from './language-context';
 import { GlassPanel } from '@/components/patterns/glass-panel';
 import { LiquidMetalShape } from '@/components/ui/liquid-metal-shape';
 import { avrilColors } from '@/lib/avril-tokens';
 
-const PILLAR_ICONS = [Radar, Sparkles, Rocket];
+const PILLAR_ICONS = [Network, Compass, Activity];
 
 export function MarketingThreePillars() {
   const { t } = useLanguage();

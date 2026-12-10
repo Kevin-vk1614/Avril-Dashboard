@@ -151,11 +151,11 @@ test('kill se confirma con agent.stopped, no con agent.paused', () => {
 // ---- harnesses ----
 const agent = (agentKey, meta) => ({ agentKey, name: agentKey, status: 'idle', meta });
 
-test('4 harnesses esperados: los no registrados salen registered=false', () => {
+test('5 harnesses esperados: los no registrados salen registered=false', () => {
   const { harnesses } = deriveHarnesses([agent('support', { connected: true, executing: false })], T0);
-  assert.equal(harnesses.length, 4);
+  assert.equal(harnesses.length, 5);
   assert.equal(harnesses[0].registered, true);
-  assert.equal(harnesses.filter((h) => !h.registered).length, 3);
+  assert.equal(harnesses.filter((h) => !h.registered).length, 4);
   assert.equal(harnesses[1].connected, false);
 });
 

@@ -1,3 +1,4 @@
+import { forbiddenResponse, orgRequiredResponse, readActiveOrg, sessionBelongsToOrg } from '@/src/lib/orgSession';
 import { NextResponse } from 'next/server';
 import {
   getAgentChat,
@@ -32,6 +33,10 @@ export async function GET(req: Request) {
       );
     }
 
+    const org = readActiveOrg(req);
+    if (!org) return orgRequiredResponse();
+    if (!(await sessionBelongsToOrg(sessionId, org.organizationId))) return forbiddenResponse();
+
     const resolved = await getAgentChat({ sessionId, agentKey });
     if (!resolved) {
       return NextResponse.json(
@@ -48,12 +53,35 @@ export async function GET(req: Request) {
         ])
       : [[], [], []];
 
+    /**
+     * Generative UI: el documento completo solo se envía para los mensajes
+     * recientes (el hilo se refresca cada 4 s). En los antiguos queda un resumen
+     * pequeño para no inflar el payload.
+     */
+    const genUiWindow = 50;
+    const recentFrom = messages.length - genUiWindow;
+    const projectedMessages = messages.map((message: any, index: number) => {
+      const meta = message?.meta;
+      if (!meta || typeof meta !== 'object' || !('genui' in meta)) return message;
+      if (index >= recentFrom) return message;
+      const { genui, ...rest } = meta as Record<string, unknown>;
+      const blocks = (genui as { blocks?: unknown } | null | undefined)?.blocks;
+      return {
+        ...message,
+        meta: {
+          ...rest,
+          genuiSummary: { blocks: Array.isArray(blocks) ? blocks.length : 0 },
+        },
+      };
+    });
+
     return NextResponse.json({
       ok: true,
       sessionId,
       chatId: resolved.chatId,
       agent: resolved.agent,
-      messages,
+      contextResetAt: resolved.contextResetAt ?? null,
+      messages: projectedMessages,
       toolCalls,
       proposals,
     });

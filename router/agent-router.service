@@ -1,0 +1,21 @@
+[Unit]
+Description=Avril Agent Router (loopback)
+After=network.target
+
+[Service]
+Type=simple
+User=gerry
+Group=gerry
+WorkingDirectory=/home/gerry/agent-router
+EnvironmentFile=/home/gerry/agent-router/router.env
+ExecStart=/usr/bin/node /home/gerry/agent-router/agent-router.mjs
+Restart=always
+RestartSec=2
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=read-only
+ProtectSystem=strict
+ReadWritePaths=/home/gerry/agent-router
+
+[Install]
+WantedBy=multi-user.target

@@ -24,7 +24,7 @@ function requireServerSecret(): string {
   return value;
 }
 
-async function resolveState(ctx: any, ideaId?: string) {
+async function resolveState(ctx: any, ideaId?: string): Promise<any> {
   const serverSecret = requireServerSecret();
   const organizationId = await ctx.runQuery((api as any).bootstrap.getDefaultOrganizationId, { serverSecret });
   if (!organizationId) throw new Error('No default organization found.');
@@ -47,7 +47,7 @@ function stringifyZodError(err: z.ZodError) {
   return err.issues.map((i) => `${i.path.join('.') || 'root'}: ${i.message}`).join('; ');
 }
 
-export const generateFounderBrief = action({
+export const generateFounderBrief: any = action({
   args: { ideaId: v.optional(v.id('founderIdeas')) },
   handler: async (ctx, args) => {
     const { serverSecret, state } = await resolveState(ctx, args.ideaId);
@@ -84,7 +84,7 @@ export const generateFounderBrief = action({
   },
 });
 
-export const generateCompanyOptions = action({
+export const generateCompanyOptions: any = action({
   args: { ideaId: v.optional(v.id('founderIdeas')) },
   handler: async (ctx, args) => {
     const { serverSecret, state } = await resolveState(ctx, args.ideaId);
@@ -135,7 +135,7 @@ export const generateCompanyOptions = action({
   },
 });
 
-export const generateBusinessBlueprint = action({
+export const generateBusinessBlueprint: any = action({
   args: { ideaId: v.optional(v.id('founderIdeas')) },
   handler: async (ctx, args) => {
     const { serverSecret, state } = await resolveState(ctx, args.ideaId);
@@ -186,7 +186,7 @@ export const generateBusinessBlueprint = action({
   },
 });
 
-export const generateIgnitionPrompt = action({
+export const generateIgnitionPrompt: any = action({
   args: { ideaId: v.optional(v.id('founderIdeas')) },
   handler: async (ctx, args) => {
     const { serverSecret, state } = await resolveState(ctx, args.ideaId);

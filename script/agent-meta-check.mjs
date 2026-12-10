@@ -64,3 +64,14 @@ test('get_activity_result declara la fuente del resultado', () => {
   assert.equal(meta.confidence, 'high');
   assert.deepEqual(meta.sources, ['Swarmy · harnessActivities.result']);
 });
+
+test('la meta conserva runId y activityId reales de una capacidad', () => {
+  const meta = buildTurnMeta({
+    tools: [{ tool: 'invoke_extension', ok: true, runId: 'run_1', activityId: 'act_1' }],
+    now,
+  });
+  assert.equal(meta.confidence, 'high');
+  assert.deepEqual(meta.sources, ['Swarmy · harnessActivities (activity extension_invoke)']);
+  assert.equal(meta.tools[0].runId, 'run_1');
+  assert.equal(meta.tools[0].activityId, 'act_1');
+});

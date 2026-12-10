@@ -1,5 +1,5 @@
-import { redirect } from 'next/navigation';
+import { HomeView } from '@/components/home/home-view';
 
 export default function HomePage() {
-  redirect('/start/idea');
+  return <HomeView />;
 }

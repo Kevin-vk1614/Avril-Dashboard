@@ -8,6 +8,7 @@
  * queremos convertirlo en un proxy hacia la red interna.
  */
 import { clampInt, getActivityDef, isActivityForHarness, isHarnessType } from '../../convex/lib/harnessActivities.ts';
+import { BUILT_IN_RESEARCH_PROFILES } from '../../convex/lib/researchProfiles.ts';
 import type { HarnessType } from '../../convex/lib/harnessActivities.ts';
 
 export class HarnessInputError extends Error {
@@ -20,6 +21,15 @@ export class HarnessInputError extends Error {
 function asRecord(v: unknown): Record<string, unknown> {
   return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
 }
+
+/** Campo JSON de cada fase de Research; el objeto se pasa tal cual al harness. */
+const RESEARCH_INPUT_FIELD: Record<string, string> = {
+  research_plan: 'plan',
+  research_evidence: 'evidence',
+  research_analysis: 'analysis',
+  research_review: 'review',
+  research_recommendation: 'recommendation',
+};
 
 function text(v: unknown): string {
   return typeof v === 'string' ? v.trim() : '';
@@ -217,6 +227,34 @@ export function normalizeActivityInput(
         input: { ...(queries.length ? { queries } : {}), maxCandidates },
       };
     }
+    case 'discover_prospects': {
+      const objective = text(raw.objective);
+      if (objective.length < 10) throw new HarnessInputError('Describe el objetivo de búsqueda (mínimo 10 caracteres).');
+      if (objective.length > 2_000) throw new HarnessInputError('El objetivo no puede superar 2.000 caracteres.');
+      const icp = text(raw.icp).slice(0, 4_000);
+      const entityTypeRaw = text(raw.entityType) || 'person';
+      if (entityTypeRaw !== 'person' && entityTypeRaw !== 'organization' && entityTypeRaw !== 'auto') {
+        throw new HarnessInputError('entityType debe ser person, organization o auto.');
+      }
+      const collectionKey = text(raw.collectionKey);
+      if (!/^[a-z0-9][a-z0-9_-]{1,63}$/i.test(collectionKey)) {
+        throw new HarnessInputError('collectionKey debe ser una clave válida de Avril Data (letras, números, guion o guion bajo).');
+      }
+      const sourceKey = text(raw.sourceKey).slice(0, 80);
+      return {
+        harnessType,
+        input: {
+          objective,
+          entityType: entityTypeRaw,
+          ...(icp ? { icp } : {}),
+          quantity: clampInt(raw.quantity, 1, 10, 3),
+          collectionKey,
+          ...(sourceKey ? { sourceKey } : {}),
+          maxSearches: clampInt(raw.maxSearches, 1, 5, 5),
+          maxCandidates: clampInt(raw.maxCandidates, 1, 20, 20),
+        },
+      };
+    }
     case 'account_qualification': {
       const targetsRaw = splitList(raw.targets, 20, 300, /[\n]+/);
       if (!targetsRaw.length) throw new HarnessInputError('Añade al menos un dominio o URL para calificar.');
@@ -232,6 +270,38 @@ export function normalizeActivityInput(
       const lookbackHours = clampInt(raw.lookbackHours, 1, 168, 24);
       const severity = text(raw.severity).slice(0, 40);
       return { harnessType, input: { lookbackHours, ...(severity ? { severity } : {}) } };
+    }
+    /**
+     * Research: el agente envía el objeto de la fase. El límite de 150 KB y la
+     * validación estructural profunda viven en el harness vendorizado; aquí
+     * solo se garantiza JSON parseado, objeto y tamaño antes de encolar.
+     */
+    case 'research_plan':
+    case 'research_evidence':
+    case 'research_analysis':
+    case 'research_review':
+    case 'research_recommendation': {
+      const field = RESEARCH_INPUT_FIELD[activity as string];
+      const parsed = parseJsonValue(raw[field], field, 150_000);
+      if (parsed === undefined) throw new HarnessInputError(`Falta el objeto JSON '${field}'.`);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new HarnessInputError(`${field} debe ser un objeto JSON.`);
+      }
+      const input = { ...(parsed as Record<string, unknown>) };
+      // Selector de perfil de la UI: solo sobrescribe si el operador eligió uno.
+      const profileOverride = text(raw.profile);
+      if (profileOverride) {
+        if (!BUILT_IN_RESEARCH_PROFILES.some((profile) => profile.key === profileOverride)) {
+          throw new HarnessInputError('Perfil de investigación desconocido.');
+        }
+        input.profile = profileOverride;
+      }
+      const customProfileId = text(raw.customProfileId);
+      if (customProfileId) input.profileId = customProfileId;
+      if (input.profile === 'custom' && !text(input.profileId)) {
+        throw new HarnessInputError('El perfil custom requiere indicar el perfil de la organización.');
+      }
+      return { harnessType, input };
     }
     default: {
       throw new HarnessInputError('Actividad sin normalizador.');

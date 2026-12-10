@@ -1,6 +1,6 @@
 // Mismo conjunto que convex/lib/harnessActivities.ts; se replica aquí para que el
 // normalizador sea puro y testeable sin alias de Next.
-const HARNESS_TYPES = ['support', 'b2b', 'prospecting', 'marketing'] as const;
+const HARNESS_TYPES = ['support', 'b2b', 'prospecting', 'marketing', 'research'] as const;
 type HarnessType = (typeof HARNESS_TYPES)[number];
 
 function isHarnessType(value: unknown): value is HarnessType {

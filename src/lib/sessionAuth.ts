@@ -3,10 +3,19 @@ import crypto from 'crypto';
 const NONCE_COOKIE = 'ad_nonce';
 const SESSION_COOKIE = 'ad_session';
 
+export type OrgRole = 'owner' | 'admin' | 'operator' | 'viewer';
+
 export type SessionPayload = {
   address: string;
   human: boolean;
   exp: number;
+  /** Versión del esquema de sesión. v2 = emitida tras SIWE (F1). */
+  v: 2;
+  /** Proveedor que produjo la firma; metadato, no lógica. */
+  authProvider?: 'waap' | 'injected' | 'privy' | 'thirdweb' | 'external' | null;
+  /** Organización activa (F4). El isolation por organización sale de aquí. */
+  organizationId?: string | null;
+  role?: OrgRole | null;
   plan?: string;
   luckIdeaId?: string;
 };
@@ -62,12 +71,24 @@ export function clearNonceCookie() {
 
 export function createSessionToken(
   address: string,
-  options?: { human?: boolean; plan?: string; luckIdeaId?: string; exp?: number }
+  options?: {
+    human?: boolean;
+    plan?: string;
+    luckIdeaId?: string;
+    exp?: number;
+    authProvider?: SessionPayload['authProvider'];
+    organizationId?: string | null;
+    role?: OrgRole | null;
+  }
 ) {
   const payload: SessionPayload = {
     address: address.toLowerCase(),
     human: options?.human === true,
+    v: 2,
     exp: options?.exp ?? Date.now() + 1000 * 60 * 60 * 12,
+    ...(options?.authProvider ? { authProvider: options.authProvider } : {}),
+    ...(options?.organizationId ? { organizationId: options.organizationId } : {}),
+    ...(options?.role ? { role: options.role } : {}),
     ...(options?.plan ? { plan: options.plan } : {}),
     ...(options?.luckIdeaId ? { luckIdeaId: options.luckIdeaId } : {}),
   };
@@ -87,7 +108,11 @@ export function clearSessionCookie() {
 
 export function readSession(req: Request): SessionPayload | null {
   const cookies = parseCookies(req);
-  const token = cookies[SESSION_COOKIE];
+  return readSessionToken(cookies[SESSION_COOKIE]);
+}
+
+/** Verifica un token de sesión ya extraído (cookies() de Next o una cabecera). */
+export function readSessionToken(token: string | undefined | null): SessionPayload | null {
   if (!token) return null;
 
   const [body, sig] = token.split('.');
@@ -104,6 +129,8 @@ export function readSession(req: Request): SessionPayload | null {
   try {
     const parsed = JSON.parse(fromB64url(body)) as SessionPayload;
     if (!parsed?.address || typeof parsed.exp !== 'number') return null;
+    // v1 (nonce sin mensaje EIP-4361) queda invalidada a propósito.
+    if (parsed.v !== 2) return null;
     if (Date.now() > parsed.exp) return null;
     return { ...parsed, human: parsed.human === true };
   } catch {
@@ -116,6 +143,9 @@ export function refreshSessionToken(session: SessionPayload, patch: Partial<Pick
     human: patch.human ?? session.human,
     plan: patch.plan ?? session.plan,
     luckIdeaId: patch.luckIdeaId ?? session.luckIdeaId,
+    authProvider: session.authProvider ?? undefined,
+    organizationId: session.organizationId ?? undefined,
+    role: session.role ?? undefined,
     exp: session.exp,
   });
 }

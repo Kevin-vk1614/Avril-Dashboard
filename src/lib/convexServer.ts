@@ -3,12 +3,12 @@ import { ConvexHttpClient } from 'convex/browser';
 const CONVEX_URL = process.env.NEXT_PUBLIC_CONVEX_URL || process.env.CONVEX_URL;
 const SERVER_SECRET = process.env.CONVEX_SERVER_SECRET;
 
-function getClient(): ConvexHttpClient {
+export function getClient(): ConvexHttpClient {
   if (!CONVEX_URL) throw new Error('Missing Convex URL (NEXT_PUBLIC_CONVEX_URL or CONVEX_URL).');
   return new ConvexHttpClient(CONVEX_URL);
 }
 
-function requireServerSecret(): string {
+export function requireServerSecret(): string {
   if (!SERVER_SECRET) throw new Error('Missing CONVEX_SERVER_SECRET in server environment.');
   return SERVER_SECRET;
 }
@@ -104,6 +104,7 @@ export async function sendMessage(args: {
   chatId: string;
   content: string;
   authorId?: string;
+  mentions?: Array<{ agentKey: string; name: string }>;
 }) {
   const client = getClient();
   const serverSecret = requireServerSecret();
@@ -112,6 +113,7 @@ export async function sendMessage(args: {
     chatId: args.chatId,
     content: args.content,
     authorId: args.authorId,
+    ...(args.mentions && args.mentions.length ? { mentions: args.mentions } : {}),
     serverSecret,
   });
 }
@@ -148,6 +150,139 @@ export async function listMessages(args: { chatId: string }) {
   return await (client as any).query('serverChats:listMessagesServer', {
     chatId: args.chatId,
     serverSecret,
+  });
+}
+
+/** Mensaje tal como lo consume el armado de contexto (sin meta para no inflar). */
+export type ChatMessageRow = {
+  _id: string;
+  authorType: 'human' | 'agent';
+  authorId: string;
+  content: string;
+  createdAt: string;
+};
+
+export type ChatMemoryRow = ChatMemorySnapshot & {
+  chatId: string;
+  kind: 'architect' | 'agent';
+  organizationId: string | null;
+  sessionId: string | null;
+  agentKey: string | null;
+};
+
+type ChatScope = {
+  organizationId?: string;
+  sessionId?: string;
+  agentKey?: string;
+};
+
+export async function getChatMemory(args: { chatId: string } & ChatScope): Promise<ChatMemoryRow> {
+  const client = getClient();
+  const serverSecret = requireServerSecret();
+  return await (client as any).query('chatMemory:getChatMemoryServer', {
+    chatId: args.chatId,
+    serverSecret,
+    ...(args.organizationId ? { organizationId: args.organizationId } : {}),
+    ...(args.sessionId ? { sessionId: args.sessionId } : {}),
+    ...(args.agentKey ? { agentKey: args.agentKey } : {}),
+  });
+}
+
+/** Últimos N mensajes (ascendentes). La selección fina la hace el presupuesto de tokens. */
+export async function listRecentMessages(
+  args: { chatId: string; limit?: number } & ChatScope
+): Promise<ChatMessageRow[]> {
+  const client = getClient();
+  const serverSecret = requireServerSecret();
+  return await (client as any).query('chatMemory:listRecentMessagesServer', {
+    chatId: args.chatId,
+    serverSecret,
+    limit: args.limit,
+    ...(args.organizationId ? { organizationId: args.organizationId } : {}),
+    ...(args.sessionId ? { sessionId: args.sessionId } : {}),
+    ...(args.agentKey ? { agentKey: args.agentKey } : {}),
+  });
+}
+
+/** Tramo de mensajes aún no cubierto por el resumen (solo al compactar). */
+export async function listMessagesForSummary(args: {
+  chatId: string;
+  afterCreatedAt?: string;
+  beforeCreatedAt?: string;
+  limit?: number;
+} & ChatScope): Promise<ChatMessageRow[]> {
+  const client = getClient();
+  const serverSecret = requireServerSecret();
+  return await (client as any).query('chatMemory:listMessagesForSummaryServer', {
+    chatId: args.chatId,
+    serverSecret,
+    ...(args.afterCreatedAt ? { afterCreatedAt: args.afterCreatedAt } : {}),
+    ...(args.beforeCreatedAt ? { beforeCreatedAt: args.beforeCreatedAt } : {}),
+    ...(args.limit ? { limit: args.limit } : {}),
+    ...(args.organizationId ? { organizationId: args.organizationId } : {}),
+    ...(args.sessionId ? { sessionId: args.sessionId } : {}),
+    ...(args.agentKey ? { agentKey: args.agentKey } : {}),
+  });
+}
+
+export type AgentToolCallInRange = {
+  _id: string;
+  tool: string;
+  ok: boolean;
+  error: string | null;
+  runId: string | null;
+  activityId: string | null;
+  createdAt: string;
+};
+
+/** Traza real de tools dentro del tramo que se compacta (reutiliza I01). */
+export async function listAgentToolCallsInRange(args: {
+  chatId: string;
+  afterCreatedAt?: string;
+  beforeCreatedAt?: string;
+  limit?: number;
+} & ChatScope): Promise<AgentToolCallInRange[]> {
+  const client = getClient();
+  const serverSecret = requireServerSecret();
+  return await (client as any).query('chatMemory:listAgentToolCallsInRangeServer', {
+    chatId: args.chatId,
+    serverSecret,
+    ...(args.afterCreatedAt ? { afterCreatedAt: args.afterCreatedAt } : {}),
+    ...(args.beforeCreatedAt ? { beforeCreatedAt: args.beforeCreatedAt } : {}),
+    ...(args.limit ? { limit: args.limit } : {}),
+    ...(args.organizationId ? { organizationId: args.organizationId } : {}),
+    ...(args.sessionId ? { sessionId: args.sessionId } : {}),
+    ...(args.agentKey ? { agentKey: args.agentKey } : {}),
+  });
+}
+
+/** Persiste el resumen acumulativo con CAS sobre el cursor. */
+export async function appendChatSummary(args: {
+  chatId: string;
+  summary: string;
+  cursorMessageId: string;
+  cursorAt: string;
+  messageCount: number;
+  tokens: number;
+  expectedCursor: string | null;
+} & ChatScope): Promise<
+  | { ok: true; summaryUpdatedAt: string; cursor: string }
+  | { ok: false; reason: 'cursor_mismatch'; currentCursor: string | null; currentSummary: string | null }
+> {
+  const client = getClient();
+  const serverSecret = requireServerSecret();
+  return await (client as any).mutation('chatMemory:appendChatSummaryServer', {
+    chatId: args.chatId,
+    serverSecret,
+    summary: args.summary,
+    cursorMessageId: args.cursorMessageId,
+    cursorAt: args.cursorAt,
+    messageCount: args.messageCount,
+    tokens: args.tokens,
+    expectedCursor: args.expectedCursor ?? '',
+    ...(args.organizationId ? { organizationId: args.organizationId } : {}),
+    ...(args.sessionId ? { sessionId: args.sessionId } : {}),
+    ...(args.agentKey ? { agentKey: args.agentKey } : {}),
   });
 }
 
@@ -240,6 +375,19 @@ export async function upsertOrchestrationAgents(args: {
   });
 }
 
+export async function setSessionOrchestrator(args: {
+  sessionId: string;
+  agentKey?: string | null;
+}): Promise<{ ok: boolean; orchestratorAgentKey: string | null }> {
+  const client = getClient();
+  const serverSecret = requireServerSecret();
+  return await (client as any).mutation('serverOrchestration:setSessionOrchestratorServer', {
+    sessionId: args.sessionId,
+    ...(args.agentKey ? { agentKey: args.agentKey } : {}),
+    serverSecret,
+  });
+}
+
 export async function updateOrchestrationAgentStatus(args: {
   sessionId: string;
   agentKey: string;
@@ -319,11 +467,57 @@ export type AgentChatAgent = {
   meta: unknown;
 };
 
+/** Memoria acumulativa de un chat: resumen + cursor del último mensaje cubierto. */
+export type ChatMemorySnapshot = {
+  /** Época del contexto conversacional; los mensajes anteriores están archivados lógicamente. */
+  contextResetAt: string | null;
+  summary: string | null;
+  summaryUpdatedAt: string | null;
+  summaryCursor: string | null;
+  summaryCursorAt: string | null;
+  summaryMessageCount: number;
+  summaryTokens: number;
+};
+
+/** Reinicia el contexto conversacional del chat humano de un agente. */
+export async function resetAgentChatContext(args: {
+  sessionId: string;
+  agentKey: string;
+}): Promise<
+  | { ok: true; chatId: string; resetAt: string }
+  | { ok: false; reason: 'chat_not_found' | 'turn_running' }
+> {
+  const client = getClient();
+  const serverSecret = requireServerSecret();
+  return await (client as any).mutation('serverAgentChats:resetAgentChatContextServer', {
+    sessionId: args.sessionId,
+    agentKey: args.agentKey,
+    serverSecret,
+  });
+}
+
+/** Deshace el último reinicio de contexto del chat humano del agente. */
+export async function restoreAgentChatContext(args: {
+  sessionId: string;
+  agentKey: string;
+}): Promise<
+  | { ok: true; chatId: string; restoredAt: string }
+  | { ok: false; reason: 'chat_not_found' | 'turn_running' }
+> {
+  const client = getClient();
+  const serverSecret = requireServerSecret();
+  return await (client as any).mutation('serverAgentChats:restoreAgentChatContextServer', {
+    sessionId: args.sessionId,
+    agentKey: args.agentKey,
+    serverSecret,
+  });
+}
+
 /** Chat 1:1 existente de un agente (o null). */
 export async function getAgentChat(args: {
   sessionId: string;
   agentKey: string;
-}): Promise<{ chatId: string | null; agent: AgentChatAgent } | null> {
+}): Promise<({ chatId: string | null; agent: AgentChatAgent } & Partial<ChatMemorySnapshot>) | null> {
   const client = getClient();
   const serverSecret = requireServerSecret();
   return await (client as any).query('serverAgentChats:getAgentChatServer', {
@@ -337,12 +531,58 @@ export async function getAgentChat(args: {
 export async function getOrCreateAgentChat(args: {
   sessionId: string;
   agentKey: string;
-}): Promise<{ chatId: string; agent: AgentChatAgent }> {
+}): Promise<{ chatId: string; agent: AgentChatAgent } & ChatMemorySnapshot> {
   const client = getClient();
   const serverSecret = requireServerSecret();
   return await (client as any).mutation('serverAgentChats:getOrCreateAgentChatServer', {
     sessionId: args.sessionId,
     agentKey: args.agentKey,
+    serverSecret,
+  });
+}
+
+/**
+ * P3.2 — Chat operativo del run delegado. Identidad: delegationId.
+ * Nunca devuelve el chat humano del binomio (sessionId, agentKey).
+ */
+export async function getOrCreateDelegationChat(args: {
+  sessionId: string;
+  agentKey: string;
+  delegationId: string;
+}): Promise<
+  {
+    chatId: string;
+    agent: AgentChatAgent;
+    delegationId: string;
+    status: string;
+    missionId: string | null;
+    childBudgetTokens: number;
+    reservedTokens: number;
+    capsule?: unknown;
+  } & ChatMemorySnapshot
+> {
+  const client = getClient();
+  const serverSecret = requireServerSecret();
+  return await (client as any).mutation('serverAgentChats:getOrCreateDelegationChatServer', {
+    sessionId: args.sessionId,
+    agentKey: args.agentKey,
+    delegationId: args.delegationId,
+    serverSecret,
+  });
+}
+
+/** Chat operativo existente de una delegación (sin crear). */
+export async function getDelegationChat(args: {
+  delegationId: string;
+}): Promise<
+  | ({ chatId: string; delegationId: string; sessionId: string; agentKey: string; status: string } &
+      ChatMemorySnapshot)
+  | null
+> {
+  const client = getClient();
+  const serverSecret = requireServerSecret();
+  return await (client as any).query('serverAgentChats:getDelegationChatServer', {
+    delegationId: args.delegationId,
     serverSecret,
   });
 }
@@ -356,6 +596,10 @@ export type AgentToolCallRow = {
   error: string | null;
   runId: string | null;
   activityId: string | null;
+  resultStorageId: string | null;
+  resultSha256: string | null;
+  resultBytes: number | null;
+  resultPreview: string | null;
   createdAt: string;
 };
 
@@ -369,6 +613,10 @@ export async function recordAgentToolCall(args: {
   error?: string;
   runId?: string;
   activityId?: string;
+  resultStorageId?: string;
+  resultSha256?: string;
+  resultBytes?: number;
+  resultPreview?: string;
 }): Promise<string> {
   const client = getClient();
   const serverSecret = requireServerSecret();
@@ -382,6 +630,10 @@ export async function recordAgentToolCall(args: {
     error: args.error,
     runId: args.runId,
     activityId: args.activityId,
+    resultStorageId: args.resultStorageId,
+    resultSha256: args.resultSha256,
+    resultBytes: args.resultBytes,
+    resultPreview: args.resultPreview,
     serverSecret,
   });
 }
@@ -931,4 +1183,270 @@ export async function healOrchestrationSessionNames(args?: {
     limit: args?.limit,
     serverSecret,
   });
+}
+
+/**
+ * Crea una sesión de trabajo vacía en la organización activa (Flujo 03).
+ * Sin blueprints, sin agentes provisionados, sin launcher.
+ */
+export async function createSessionFromScratch(input: {
+  organizationId: string;
+  actorAddress: string;
+  name: string;
+  purpose?: string;
+}): Promise<{ sessionId: string; chatId: string }> {
+  const client = getClient();
+  const serverSecret = requireServerSecret();
+  return (await (client as any).mutation('sessions:createSessionFromScratchServer', {
+    serverSecret,
+    actorAddress: input.actorAddress,
+    organizationId: input.organizationId,
+    name: input.name,
+    purpose: input.purpose,
+  })) as { sessionId: string; chatId: string };
+}
+
+/** Danger Zone: borra una sesión y su trabajo asociado (owner/admin). */
+export async function deleteSession(input: {
+  organizationId: string;
+  sessionId: string;
+  actorAddress: string;
+}): Promise<{ ok: true; sessionId: string; counts: Record<string, number> }> {
+  const client = getClient();
+  const serverSecret = requireServerSecret();
+  return (await (client as any).mutation('sessions:deleteSessionServer', {
+    serverSecret,
+    organizationId: input.organizationId,
+    sessionId: input.sessionId,
+    actorAddress: input.actorAddress,
+  })) as { ok: true; sessionId: string; counts: Record<string, number> };
+}
+
+/** Registra el orquestador nativo o un arnés en una sesión (Flujo 04). */
+export async function addNativeAgent(input: {
+  sessionId: string;
+  kind: 'orchestrator' | 'support' | 'b2b' | 'prospecting' | 'marketing' | 'research';
+  actorAddress: string;
+}): Promise<{ agentKey: string; created: boolean }> {
+  const client = getClient();
+  const serverSecret = requireServerSecret();
+  return (await (client as any).mutation('nativeAgents:addNativeAgentServer', {
+    serverSecret,
+    actorAddress: input.actorAddress,
+    sessionId: input.sessionId,
+    kind: input.kind,
+  })) as { agentKey: string; created: boolean };
+}
+
+// ── Artefactos de herramientas (I02 endurecido) ─────────────────────────────
+
+export type ToolArtifactRef = {
+  storageId: string;
+  sha256: string | null;
+  bytes: number | null;
+  preview: string | null;
+  tool: string;
+  createdAt: string;
+};
+
+/** URL de subida ligada a un chat/sesión/agente ya validados en Convex. */
+export async function createToolArtifactUpload(args: {
+  chatId: string;
+  sessionId: string;
+  agentKey: string;
+}): Promise<string> {
+  const client = getClient();
+  const serverSecret = requireServerSecret();
+  const result = (await (client as any).mutation('artifacts:createToolArtifactUploadServer', {
+    chatId: args.chatId,
+    sessionId: args.sessionId,
+    agentKey: args.agentKey,
+    serverSecret,
+  })) as { uploadUrl?: string };
+  if (!result?.uploadUrl) throw new Error('Convex no devolvió una URL de subida.');
+  return result.uploadUrl;
+}
+
+/** Resuelve `ref` (agentToolCalls._id) a su artefacto, validando alcance. */
+export async function getToolArtifactRef(args: {
+  chatId: string;
+  sessionId: string;
+  agentKey: string;
+  ref: string;
+}): Promise<ToolArtifactRef> {
+  const client = getClient();
+  const serverSecret = requireServerSecret();
+  return (await (client as any).query('artifacts:getToolArtifactRefServer', {
+    chatId: args.chatId,
+    sessionId: args.sessionId,
+    agentKey: args.agentKey,
+    ref: args.ref,
+    serverSecret,
+  })) as ToolArtifactRef;
+}
+
+/** Lee un slice del artefacto desde Convex storage. */
+export async function readToolArtifactStorage(args: {
+  storageId: string;
+  offset: number;
+  limit: number;
+}): Promise<{
+  content: string;
+  offset: number;
+  limit: number;
+  totalChars: number;
+  nextOffset: number;
+  done: boolean;
+}> {
+  const client = getClient();
+  const serverSecret = requireServerSecret();
+  return (await (client as any).action('artifacts:readToolArtifactServer', {
+    storageId: args.storageId,
+    offset: args.offset,
+    limit: args.limit,
+    serverSecret,
+  })) as {
+    content: string;
+    offset: number;
+    limit: number;
+    totalChars: number;
+    nextOffset: number;
+    done: boolean;
+  };
+}
+
+// ── Telemetría de inferencia (I02 endurecido) ───────────────────────────────
+
+export type InferenceUsageInput = {
+  organizationId: string;
+  sessionId?: string;
+  chatId?: string;
+  agentKey?: string;
+  turnId: string;
+  step: number;
+  kind: string;
+  provider: string;
+  model: string;
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+  cachedTokens?: number;
+  estimatedPromptTokens: number;
+  nativeTools?: boolean;
+  toolSchemaTokens?: number;
+  costUsd?: number;
+  contextBreakdown?: {
+    system: number;
+    tools: number;
+    summary: number;
+    history: number;
+    loop: number;
+    message: number;
+    overhead: number;
+  };
+  latencyMs: number;
+  ok: boolean;
+  errorCode?: string;
+};
+
+export async function recordInferenceUsage(args: InferenceUsageInput): Promise<string> {
+  const client = getClient();
+  const serverSecret = requireServerSecret();
+  return (await (client as any).mutation('inferenceUsage:recordInferenceUsageServer', {
+    serverSecret,
+    organizationId: args.organizationId,
+    ...(args.sessionId ? { sessionId: args.sessionId } : {}),
+    ...(args.chatId ? { chatId: args.chatId } : {}),
+    ...(args.agentKey ? { agentKey: args.agentKey } : {}),
+    turnId: args.turnId,
+    step: args.step,
+    kind: args.kind,
+    provider: args.provider,
+    model: args.model,
+    promptTokens: args.promptTokens,
+    completionTokens: args.completionTokens,
+    totalTokens: args.totalTokens,
+    ...(args.cachedTokens ? { cachedTokens: args.cachedTokens } : {}),
+    estimatedPromptTokens: args.estimatedPromptTokens,
+    ...(args.nativeTools !== undefined ? { nativeTools: args.nativeTools } : {}),
+    ...(args.toolSchemaTokens !== undefined ? { toolSchemaTokens: args.toolSchemaTokens } : {}),
+    ...(args.costUsd !== undefined ? { costUsd: args.costUsd } : {}),
+    ...(args.contextBreakdown ? { contextBreakdown: args.contextBreakdown } : {}),
+    latencyMs: args.latencyMs,
+    ok: args.ok,
+    ...(args.errorCode ? { errorCode: args.errorCode } : {}),
+  })) as string;
+}
+
+export type InferenceUsageRow = InferenceUsageInput & {
+  _id: string;
+  createdAt: string;
+};
+
+export async function listInferenceUsage(args: {
+  organizationId: string;
+  sessionId?: string;
+  chatId?: string;
+  turnId?: string;
+  limit?: number;
+}): Promise<InferenceUsageRow[]> {
+  const client = getClient();
+  const serverSecret = requireServerSecret();
+  const rows = (await (client as any).query('inferenceUsage:listInferenceUsageServer', {
+    serverSecret,
+    organizationId: args.organizationId,
+    ...(args.sessionId ? { sessionId: args.sessionId } : {}),
+    ...(args.chatId ? { chatId: args.chatId } : {}),
+    ...(args.turnId ? { turnId: args.turnId } : {}),
+    limit: args.limit ?? 100,
+  })) as InferenceUsageRow[];
+  return Array.isArray(rows) ? rows : [];
+}
+
+// ---------------------------------------------------------------------------
+// R3 — Perfiles Custom de Research (organización autenticada; versión servidor)
+// ---------------------------------------------------------------------------
+
+export type ResearchProfileRow = {
+  _id?: string;
+  id?: string;
+  organizationId: string;
+  profileId: string;
+  version: number;
+  label: string;
+  checks: Array<{ key: string; description: string }>;
+  questions: string[];
+  preferredSources: string[];
+  criteria: string[];
+  restrictions: string[];
+  deliverables: string[];
+  createdBy: string;
+  createdAt: string;
+};
+
+export async function listResearchProfiles(organizationId: string): Promise<ResearchProfileRow[]> {
+  const client = getClient();
+  return (await (client as any).query('researchProfiles:listResearchProfilesServer', {
+    serverSecret: requireServerSecret(),
+    organizationId,
+  })) as ResearchProfileRow[];
+}
+
+export async function saveResearchProfile(args: {
+  organizationId: string;
+  actorAddress: string;
+  profileId: string;
+  label: string;
+  checks: Array<{ key: string; description: string }>;
+  questions: string[];
+  preferredSources: string[];
+  criteria: string[];
+  restrictions: string[];
+  deliverables: string[];
+}): Promise<ResearchProfileRow> {
+  const client = getClient();
+  return (await (client as any).mutation('researchProfiles:saveResearchProfileServer', {
+    serverSecret: requireServerSecret(),
+    ...args,
+  })) as ResearchProfileRow;
 }

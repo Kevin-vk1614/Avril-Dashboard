@@ -6,6 +6,7 @@ import {
   fetchWalletSession,
   type WalletSession,
 } from '@/src/lib/establishWalletSession';
+import { markWaapUnavailable } from '@/src/lib/wallet/waapSigner';
 
 type WaaPContextType = {
   address: string | null;
@@ -13,6 +14,7 @@ type WaaPContextType = {
   isReady: boolean;
   isAuthenticated: boolean;
   login: () => Promise<void>;
+  loginWithBrowserWallet: () => Promise<void>;
   logout: () => Promise<void>;
   refreshWalletSession: () => Promise<WalletSession | null>;
 };
@@ -23,6 +25,7 @@ const WaaPContext = createContext<WaaPContextType>({
   isReady: false,
   isAuthenticated: false,
   login: async () => {},
+  loginWithBrowserWallet: async () => {},
   logout: async () => {},
   refreshWalletSession: async () => null,
 });
@@ -107,22 +110,62 @@ export default function WaaPProvider({ children }: { children: React.ReactNode }
       isAuthenticated,
       refreshWalletSession,
       login: async () => {
+        const withTimeout = <T,>(promise: Promise<T>, ms: number, message: string): Promise<T> => {
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          return Promise.race([
+            promise,
+            new Promise<never>((_, reject) => {
+              timer = setTimeout(() => reject(new Error(message)), ms);
+            }),
+          ]).finally(() => {
+            if (timer) clearTimeout(timer);
+          }) as Promise<T>;
+        };
+
+        if (!window.waap?.login) {
+          throw new Error(
+            "WaaP no está disponible en este navegador. Si tenés MetaMask, usá 'Wallet del navegador'.",
+          );
+        }
+
+        // WaaP es el camino para Google/social. No lo interrumpimos con MetaMask:
+        // un login social puede tardar más que un simple popup de wallet.
         try {
-          await window.waap?.login?.();
-
-          let accounts: unknown;
-          try {
-            accounts = await window.waap?.request?.({ method: 'eth_requestAccounts' });
-          } catch {
-            accounts = await (window as Window & { ethereum?: { request: (args: { method: string }) => Promise<unknown> } }).ethereum?.request?.({
-              method: 'eth_requestAccounts',
-            });
-          }
-
+          await withTimeout(
+            Promise.resolve(window.waap.login()),
+            120_000,
+            'La ventana de WaaP no respondió. Podés reintentar o usar Wallet del navegador.',
+          );
+          const accounts = await withTimeout(
+            Promise.resolve(window.waap.request?.({ method: 'eth_requestAccounts' })),
+            120_000,
+            'WaaP no devolvió cuentas. Podés reintentar o usar Wallet del navegador.',
+          );
           const addr = Array.isArray(accounts) ? String(accounts[0] || '').toLowerCase() : '';
-          if (addr) setAddress(addr);
-        } catch {
+          if (!addr) throw new Error('WaaP no devolvió una dirección.');
+          setAddress(addr);
+        } catch (error) {
           setAddress(null);
+          throw error instanceof Error ? error : new Error(String(error));
+        }
+      },
+      loginWithBrowserWallet: async () => {
+        const injected = (window as Window & {
+          ethereum?: { request: (args: { method: string }) => Promise<unknown> };
+        }).ethereum;
+        if (!injected?.request) {
+          throw new Error('No hay wallet inyectada. Instalá MetaMask o usá WaaP con Google.');
+        }
+        try {
+          const accounts = await injected.request({ method: 'eth_requestAccounts' });
+          const addr = Array.isArray(accounts) ? String(accounts[0] || '').toLowerCase() : '';
+          if (!addr) throw new Error('La wallet inyectada no devolvió una dirección.');
+          // A partir de acá la firma debe usar la wallet inyectada, no WaaP.
+          markWaapUnavailable();
+          setAddress(addr);
+        } catch (error) {
+          setAddress(null);
+          throw error instanceof Error ? error : new Error(String(error));
         }
       },
       logout: async () => {

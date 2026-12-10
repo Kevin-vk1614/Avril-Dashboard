@@ -25,7 +25,7 @@
   --foreground: 0 0% 98%;
   --card: 0 0% 0%;
   --card-foreground: 0 0% 98%;
-  --border: 0 0% 14.9%;
+  --border: 0 0% 18%;
   --ring: 262.1 83.3% 57.8%;
   --radius: 0.625rem;
 
@@ -44,7 +44,45 @@
   --avril-accent-lime: #adfa1e;
   --avril-canvas: #0a0a0a;
   --avril-grid-line: oklch(0.22 0 0 / 0.4);
-  --muted-foreground: 0 0% 64%;
+  --muted-foreground: 0 0% 70%;
+
+  /* ===== Semántica de Office (F05.3) ===== */
+  --sem-direction: #19c6d1;
+  --sem-direction-soft: rgb(25 198 209 / 0.12);
+  --sem-direction-line: rgb(25 198 209 / 0.4);
+  --sem-direction-text: #6fe3ea;
+  --sem-step: #f5b942;
+  --sem-step-soft: rgb(245 185 66 / 0.12);
+  --sem-step-line: rgb(245 185 66 / 0.4);
+  --sem-step-text: #f7cb74;
+  --sem-mint: #17c99b;
+  --sem-mint-soft: rgb(23 201 155 / 0.12);
+  --sem-mint-line: rgb(23 201 155 / 0.4);
+  --sem-mint-text: #6fe7c4;
+  --sem-active: #19c6d1;
+  --sem-active-soft: rgb(25 198 209 / 0.12);
+  --sem-active-line: rgb(25 198 209 / 0.4);
+  --sem-active-text: #6fe3ea;
+  --sem-approval: #ff9f43;
+  --sem-approval-soft: rgb(255 159 67 / 0.12);
+  --sem-approval-line: rgb(255 159 67 / 0.4);
+  --sem-approval-text: #ffc48a;
+  --sem-success: #22c55e;
+  --sem-success-soft: rgb(34 197 94 / 0.12);
+  --sem-success-line: rgb(34 197 94 / 0.4);
+  --sem-success-text: #7ee2a0;
+  --sem-danger: #ef4444;
+  --sem-danger-soft: rgb(239 68 68 / 0.12);
+  --sem-danger-line: rgb(239 68 68 / 0.4);
+  --sem-danger-text: #fca5a5;
+  --sem-neutral: #6b7280;
+  --sem-neutral-soft: rgb(107 114 128 / 0.10);
+  --sem-neutral-line: rgb(107 114 128 / 0.35);
+  --sem-neutral-text: #9ca3af;
+  /* Superficies del chat (F05.2): más contraste que el fondo de Office. */
+  --sem-chat-panel: #0c1119;
+  --sem-chat-raised: #151d28;
+  --sem-chat-bubble: #e9eef5;
 }
 
 .dark {
@@ -53,13 +91,43 @@
   --foreground: 0 0% 98%;
   --card: 0 0% 0%;
   --card-foreground: 0 0% 98%;
-  --border: 0 0% 14.9%;
+  --border: 0 0% 18%;
   --ring: 262.1 83.3% 57.8%;
   --brand: oklch(0.62 0.14 210);
   --brand-dim: oklch(0.52 0.1 210);
   --surface: oklch(0.14 0 0);
   --surface-raised: oklch(0.17 0 0);
   --surface-overlay: oklch(0.19 0 0);
+}
+
+
+/* Tema claro: mismos tokens semánticos con contraste sobre fondo claro. */
+:root.light,
+.light {
+  --sem-direction-soft: rgb(25 198 209 / 0.14);
+  --sem-direction-line: rgb(11 124 132 / 0.4);
+  --sem-direction-text: #0b7c84;
+  --sem-step-soft: rgb(245 185 66 / 0.16);
+  --sem-step-line: rgb(180 130 20 / 0.4);
+  --sem-step-text: #96620b;
+  --sem-mint-soft: rgb(23 201 155 / 0.16);
+  --sem-mint-line: rgb(15 123 96 / 0.4);
+  --sem-mint-text: #0f7b60;
+  --sem-active-soft: rgb(25 198 209 / 0.14);
+  --sem-active-line: rgb(11 124 132 / 0.4);
+  --sem-active-text: #0b7c84;
+  --sem-approval-soft: rgb(255 159 67 / 0.16);
+  --sem-approval-line: rgb(154 90 10 / 0.4);
+  --sem-approval-text: #9a5a0a;
+  --sem-success-soft: rgb(34 197 94 / 0.14);
+  --sem-success-line: rgb(21 128 61 / 0.4);
+  --sem-success-text: #15803d;
+  --sem-danger-soft: rgb(239 68 68 / 0.12);
+  --sem-danger-line: rgb(185 28 28 / 0.4);
+  --sem-danger-text: #b91c1c;
+  --sem-neutral-soft: rgb(107 114 128 / 0.12);
+  --sem-neutral-line: rgb(75 85 99 / 0.35);
+  --sem-neutral-text: #4b5563;
 }
 
 /* Matrix theme (legacy compatibility mode) */
@@ -110,7 +178,48 @@
   --color-ring: hsl(var(--ring));
   --color-card: hsl(var(--card));
   --color-card-foreground: hsl(var(--card-foreground));
+  /* Faltaban: sin estos, bg-background/text-foreground no generan nada
+     (los paneles quedaban transparentes). */
+  --color-background: hsl(var(--background));
+  --color-foreground: hsl(var(--foreground));
   --color-ring-offset-background: hsl(var(--background));
+
+  /* Semántica de Office expuesta como utilidades (bg-direction-soft, text-step-text…) */
+  --color-direction: var(--sem-direction);
+  --color-direction-soft: var(--sem-direction-soft);
+  --color-direction-line: var(--sem-direction-line);
+  --color-direction-text: var(--sem-direction-text);
+  --color-step: var(--sem-step);
+  --color-step-soft: var(--sem-step-soft);
+  --color-step-line: var(--sem-step-line);
+  --color-step-text: var(--sem-step-text);
+  --color-mint: var(--sem-mint);
+  --color-mint-soft: var(--sem-mint-soft);
+  --color-mint-line: var(--sem-mint-line);
+  --color-mint-text: var(--sem-mint-text);
+  --color-active: var(--sem-active);
+  --color-active-soft: var(--sem-active-soft);
+  --color-active-line: var(--sem-active-line);
+  --color-active-text: var(--sem-active-text);
+  --color-approval: var(--sem-approval);
+  --color-approval-soft: var(--sem-approval-soft);
+  --color-approval-line: var(--sem-approval-line);
+  --color-approval-text: var(--sem-approval-text);
+  --color-success: var(--sem-success);
+  --color-success-soft: var(--sem-success-soft);
+  --color-success-line: var(--sem-success-line);
+  --color-success-text: var(--sem-success-text);
+  --color-danger: var(--sem-danger);
+  --color-danger-soft: var(--sem-danger-soft);
+  --color-danger-line: var(--sem-danger-line);
+  --color-danger-text: var(--sem-danger-text);
+  --color-neutral: var(--sem-neutral);
+  --color-neutral-soft: var(--sem-neutral-soft);
+  --color-neutral-line: var(--sem-neutral-line);
+  --color-neutral-text: var(--sem-neutral-text);
+  --color-chat-panel: var(--sem-chat-panel);
+  --color-chat-raised: var(--sem-chat-raised);
+  --color-chat-bubble: var(--sem-chat-bubble);
 
   /* Fonts */
   --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
@@ -556,4 +665,23 @@ a:focus-visible {
   font-family: var(--font-heading);
   font-weight: 600;
   letter-spacing: -0.01em;
+}
+
+/* ── WaaP (human.tech) 1.2 ──────────────────────────────────────────────────
+   El SDK monta un iframe fijo de 380x600 y su modal de confirmación de firma
+   no cabe: se recorta por abajo y desaparecen los botones. El wrapper es un
+   div NUESTRO (no vive dentro del iframe), así que podemos darle más altura.
+   !important es necesario porque el SDK fija las dimensiones inline. */
+#waap-wallet-iframe-wrapper,
+#silk-wallet-iframe-wrapper {
+  /* Ancho original del SDK (380px) para no deformar la composición; solo se
+     gana la altura justa para que quepan los botones de confirmación. */
+  width: min(380px, 92vw) !important;
+  height: min(680px, 90vh) !important;
+  max-height: 90vh !important;
+}
+
+#waap-wallet-iframe,
+#silk-wallet-iframe {
+  border-radius: 20px;
 }

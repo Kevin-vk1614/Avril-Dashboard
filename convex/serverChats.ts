@@ -114,6 +114,7 @@ export const sendMessageServer = mutation({
     chatId: v.id('chats'),
     content: v.string(),
     authorId: v.optional(v.string()),
+    mentions: v.optional(v.array(v.object({ agentKey: v.string(), name: v.string() }))),
     serverSecret: v.string(),
   },
   handler: async (ctx, args) => {
@@ -127,6 +128,7 @@ export const sendMessageServer = mutation({
       authorType: 'human',
       authorId: args.authorId?.trim() || 'user',
       content: args.content,
+      ...(args.mentions && args.mentions.length ? { mentions: args.mentions } : {}),
       createdAt: now,
     });
 
@@ -167,7 +169,10 @@ export const sendAgentMessageServer = mutation({
 });
 
 /**
- * Server-only: list messages for a chat. No Convex user identity required.
+ * Server-only: list messages for a chat (most recent 300, ascending).
+ *
+ * El historial completo sigue en `messages`; este límite es solo de lectura.
+ * Antes devolvía los PRIMEROS 300, así que un hilo largo perdía lo reciente.
  */
 export const listMessagesServer = query({
   args: {
@@ -177,35 +182,23 @@ export const listMessagesServer = query({
   handler: async (ctx, args) => {
     requireServerSecret(args.serverSecret);
 
-    requireEntity(await ctx.db.get(args.chatId), 'Chat');
+    const chat = requireEntity(await ctx.db.get(args.chatId), 'Chat');
+    const resetAt =
+      typeof (chat as any).contextResetAt === 'string' && (chat as any).contextResetAt
+        ? String((chat as any).contextResetAt)
+        : null;
 
-    return await ctx.db
+    const rows = await ctx.db
       .query('messages')
-      .withIndex('by_chat', (q) => q.eq('chatId', args.chatId))
-      .order('asc')
+      .withIndex('by_chat_createdAt', (q) =>
+        resetAt
+          ? q.eq('chatId', args.chatId).gt('createdAt', resetAt)
+          : q.eq('chatId', args.chatId)
+      )
+      .order('desc')
       .take(300);
-  },
-});
 
-/**
- * Server-only: set or clear the summary for a chat (e.g. after a summarization job).
- */
-export const setChatSummaryServer = mutation({
-  args: {
-    chatId: v.id('chats'),
-    summary: v.optional(v.string()),
-    serverSecret: v.string(),
-  },
-  handler: async (ctx, args) => {
-    requireServerSecret(args.serverSecret);
-
-    requireEntity(await ctx.db.get(args.chatId), 'Chat');
-
-    const now = new Date().toISOString();
-    await ctx.db.patch(args.chatId, {
-      summary: args.summary ?? undefined,
-      summaryUpdatedAt: now,
-    });
+    return rows.reverse();
   },
 });
 

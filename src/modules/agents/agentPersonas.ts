@@ -12,8 +12,8 @@
  * pero NO recibe tools de orquestador. Un agentKey no registrado ni siquiera llega
  * aquí: la resolución de chat responde 404.
  */
-import { HARNESS_CATALOG, HARNESS_TYPES, isHarnessType } from '@/convex/lib/harnessActivities';
-import type { HarnessType } from '@/convex/lib/harnessActivities';
+import { HARNESS_CATALOG, HARNESS_TYPES, isHarnessType } from '../../../convex/lib/harnessActivities.ts';
+import type { HarnessType } from '../../../convex/lib/harnessActivities.ts';
 
 export type AgentMetaInput = { agentKey: string; name?: string | null; role?: string | null; meta?: unknown };
 
@@ -32,23 +32,23 @@ export type AgentPersona = {
 };
 
 const SHARED_BOUNDARIES = [
-  'No ejecutas acciones tú mismo en esta conversación: no envías correos, no publicas, no compras, no tocas producción ni lanzas procesos.',
-  'Para ejecutar trabajo real, el operador asigna una actividad en Runs (`/agents/swarmy`) o en el panel "Asignar actividad". El worker (`npm run harness:worker`) la reclama y ejecuta; el resultado queda en el run.',
-  'No inventes resultados de ejecución, métricas, handles, tickets ni URLs que no estén en el contexto de la conversación.',
-  'Si falta un dato de entrada (URLs, tickets, briefing, sector), pide exactamente lo que falta antes de proponer la actividad.',
-  'Nunca pidas ni repitas secretos, API keys ni tokens. El input de una actividad no los acepta.',
-  'Marca como supuesto explícito cualquier inferencia que hagas.',
+  'Ejecuta directamente las operaciones autorizadas que el catálogo permite sin confirmación; no ejecutes acciones externas con efectos (enviar, publicar, comprar, pagar) ni toques producción.',
+  'Las actividades del arnés las ejecuta el worker: el operador las asigna o las propones con `assign_activity` y él las confirma. Una propuesta no está ejecutada.',
+  'No inventes resultados, métricas, handles, tickets, URLs, runIds, activityIds ni estados: usa los reales y marca los supuestos.',
+  'Nunca pidas ni repitas secretos, API keys ni tokens: el input de una actividad no los acepta.',
 ];
 
 const HARNESS_MISSIONS: Record<HarnessType, string> = {
   support:
-    'Triaje de soporte: clasificas tickets e incidentes, detectas severidad y escalamiento, y preparas el handoff para desarrollo sin enviar nada.',
+    'Triaje de soporte: clasificas reportes reales de clientes, incidencias internas y hallazgos de otros especialistas, priorizas, preparas el handoff para desarrollo y lo vinculas a una tarea existente sin duplicarla, sin enviar nada.',
   b2b:
     'Captación y calificación B2B: clasificas solicitudes entrantes, detectas datos faltantes, calificas cuentas y preparas borradores sin enviarlos.',
   prospecting:
     'Prospección: descubres y verificas candidatos, los priorizas con evidencia y propones el siguiente paso comercial.',
   marketing:
     'Marketing: conviertes un briefing en piezas de contenido con investigación y fact-check, sin publicar nada.',
+  research:
+    'Investigación: reduces incertidumbre con evidencia autorizada, comparación de alternativas y revisión adversarial; entregas una recomendación para revisión humana sin ejecutarla.',
 };
 
 const ORCHESTRATOR_PERSONA: AgentPersona = {
@@ -68,6 +68,21 @@ const ORCHESTRATOR_PERSONA: AgentPersona = {
     'No eres Avril la arquitecta: no haces la entrevista de founder ni emites el JSON de ignición. Ese flujo vive en `/chats` y `/start/idea`.',
   ],
 };
+
+/**
+ * Seat externo declarado en `orchestrationAgents.meta.external.seatRef`.
+ * El Dashboard no sabe qué runtime hay detrás: sólo pasa la referencia al router.
+ */
+export function resolveExternalSeatRef(meta: unknown): string | null {
+  const record =
+    meta && typeof meta === 'object' && !Array.isArray(meta) ? (meta as Record<string, unknown>) : {};
+  const external =
+    record.external && typeof record.external === 'object' && !Array.isArray(record.external)
+      ? (record.external as Record<string, unknown>)
+      : {};
+  const ref = typeof external.seatRef === 'string' ? external.seatRef.trim() : '';
+  return /^[A-Za-z0-9_.:-]{1,200}$/.test(ref) ? ref : null;
+}
 
 export function resolveHarnessType(input: { agentKey: string; meta?: unknown }): HarnessType | null {
   const meta =
@@ -147,7 +162,10 @@ const GENERIC_PERSONA: AgentPersona = {
 };
 
 /** Persona del agente. Arnés, orquestador explícito o genérico registrado (sin tools elevadas). */
-export function buildAgentPersona(input: { agentKey: string; role?: string | null; meta?: unknown }): AgentPersona {
+export function buildAgentPersona(
+  input: { agentKey: string; role?: string | null; meta?: unknown },
+  opts?: { orchestratorAgentKey?: string | null }
+): AgentPersona {
   const harnessType = resolveHarnessType(input);
   if (harnessType) {
     const harness = HARNESS_CATALOG[harnessType];
@@ -165,6 +183,15 @@ export function buildAgentPersona(input: { agentKey: string; role?: string | nul
     };
   }
 
+  // Si la sesión declaró un orquestador explícito, ese manda: el resto de agentes
+  // sin arnés queda genérico, incluido el orquestador nativo OOTB.
+  if (opts?.orchestratorAgentKey) {
+    if (input.agentKey === opts.orchestratorAgentKey) {
+      return { ...ORCHESTRATOR_PERSONA, boundaries: [...ORCHESTRATOR_PERSONA.boundaries] };
+    }
+    return { ...GENERIC_PERSONA, boundaries: [...GENERIC_PERSONA.boundaries] };
+  }
+
   if (isOrchestratorAgent(input)) {
     return { ...ORCHESTRATOR_PERSONA, boundaries: [...ORCHESTRATOR_PERSONA.boundaries] };
   }
@@ -179,13 +206,16 @@ export type ResolvedAgentIdentity = {
   persona: AgentPersona;
 };
 
-export function resolveAgentIdentity(input: AgentMetaInput): ResolvedAgentIdentity {
+export function resolveAgentIdentity(
+  input: AgentMetaInput,
+  opts?: { orchestratorAgentKey?: string | null }
+): ResolvedAgentIdentity {
   const name = (input.name ?? '').trim() || input.agentKey;
   const role = (input.role ?? '').trim() || null;
   return {
     agentKey: input.agentKey.trim(),
     name,
     role,
-    persona: buildAgentPersona(input),
+    persona: buildAgentPersona(input, opts),
   };
 }

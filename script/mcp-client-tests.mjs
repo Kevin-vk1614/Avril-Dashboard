@@ -1,12 +1,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  __setMcpTransportForTests,
   connectMcp,
   compactSearchResults,
   listTools,
   sanitizeMessage,
   YOU_MCP_FREE_ENDPOINT,
 } from '../src/lib/mcpClient.ts';
+
+// Los tests mockean fetch; el transporte real HTTPS se prueba aparte.
+__setMcpTransportForTests((url, init) => globalThis.fetch(url, init));
 
 const tool = {
   name: 'you-search',

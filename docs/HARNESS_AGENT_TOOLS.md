@@ -6,11 +6,16 @@ Cada agente de arnés (`support`, `b2b`, `prospecting`, `marketing`) recibe **so
 
 | Arnés | Tools |
 |---|---|
-| soporte | `list_activities` + `assign_activity` (scoped a `support`) |
-| b2b | `list_activities` + `assign_activity` (scoped a `b2b`) |
-| prospección | `list_activities` + `assign_activity` (scoped a `prospecting`) |
-| marketing | `list_activities` + `assign_activity` (scoped a `marketing`) |
-| orquestador | todas (sin cambios) |
+| soporte | `list_activities` + `assign_activity` + `get_activity_result` + `get_my_intention` + `set_my_intention` + capacidades (`list_extensions`, `list_extension_tools`, `invoke_extension`), scoped a `support` |
+| b2b | las mismas, scoped a `b2b` |
+| prospección | las mismas, scoped a `prospecting` |
+| marketing | las mismas, scoped a `marketing` |
+| orquestador | todas (sin cambios) + capacidades + `get_harness_contract` (I04) + comunicación (I05) + operaciones/Kanban (I06/I07) |
+
+Las **capacidades** (MCP o nativas asignadas a cada agente) se descubren e invocan
+desde el propio arnés. `invoke_extension` espera al worker y devuelve el resultado
+real del turno; si sigue en cola, entrega `activityId` para `get_activity_result`.
+Ver `docs/TOOLS_CAPABILITIES.md` (punto 1).
 
 El **LLM decide** qué tool usar: no hay rutas por comandos exactos ni regex para los arneses.
 `detectIntent` (S05) queda restringido al orquestador. El modelo emite el bloque ```tool```,

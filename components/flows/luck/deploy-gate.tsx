@@ -105,7 +105,7 @@ useEffect(() => {
       await saveSelection();
       setPhase('payment');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Sign-in failed');
+      setError(err instanceof Error ? err.message : String(err || 'Sign-in failed'));
       setPhase('sign-in');
     } finally {
       setBusy(false);

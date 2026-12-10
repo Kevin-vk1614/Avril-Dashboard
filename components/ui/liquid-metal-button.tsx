@@ -120,6 +120,10 @@ export function LiquidMetalButton({
         if (!shaderRef.current) return;
 
         shaderMount.current?.destroy?.();
+        // ShaderMount swaps the canvas by appending, so a remount (React strict
+        // mode or prop change) would leave the previous canvas behind. Clear it
+        // so each button holds exactly one WebGL context.
+        shaderRef.current.replaceChildren();
 
         shaderMount.current = new ShaderMount(
           shaderRef.current,
@@ -138,6 +142,7 @@ export function LiquidMetalButton({
     return () => {
       shaderMount.current?.destroy?.();
       shaderMount.current = null;
+      shaderRef.current?.replaceChildren();
     };
   }, [isIcon, speeds.idle]);
 

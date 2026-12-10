@@ -1,3 +1,4 @@
+import { forbiddenResponse, orgRequiredResponse, readActiveOrg, sessionBelongsToOrg } from '@/src/lib/orgSession';
 import { NextResponse } from 'next/server';
 import { getClientIp, hitRateLimit, requireDashboardToken } from '@/src/lib/apiSecurity';
 import { appendOrchestrationEvent } from '@/src/lib/convexServer';
@@ -23,9 +24,14 @@ export async function POST(req: Request) {
     }
 
     const body = (await req.json()) as Body;
+    const org = readActiveOrg(req);
+    if (!org) return orgRequiredResponse();
+
     const sessionId = body.sessionId?.trim();
     const agentKey = body.agentKey?.trim();
     const command = body.command;
+    if (sessionId && !(await sessionBelongsToOrg(sessionId, org.organizationId))) return forbiddenResponse();
+
     if (!sessionId || !agentKey || (command !== 'pause' && command !== 'kill')) {
       return NextResponse.json(
         { ok: false, error: { code: 'BAD_REQUEST', message: 'sessionId, agentKey and command are required' } },

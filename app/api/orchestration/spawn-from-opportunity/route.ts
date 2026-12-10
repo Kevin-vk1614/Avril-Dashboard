@@ -1,3 +1,4 @@
+import { forbiddenResponse, orgRequiredResponse, readActiveOrg, sessionBelongsToOrg } from '@/src/lib/orgSession';
 import { NextResponse } from 'next/server';
 import { getClientIp, hitRateLimit, rejectLargePayload, requireDashboardToken } from '@/src/lib/apiSecurity';
 import {
@@ -78,7 +79,9 @@ export async function POST(req: Request) {
     // belonging to this company before creating an orchestration session.
     // See docs/CONTRATOS_INTEGRACION_FLUJOS.md.
     const companyName = opportunity.name.trim().slice(0, 80);
-    const organizationId = body.organizationId?.trim() || (await getDefaultOrganizationId());
+    const org = readActiveOrg(req);
+    if (!org) return orgRequiredResponse();
+    const organizationId = org.organizationId;
     const prompt = buildIgnitionPrompt(opportunity);
     const intakeSource = body.intakeSource === 'form_intake' ? 'form_intake' : 'rag_opportunity';
     const handoffKind = intakeSource === 'form_intake' ? 'form_intake_v1' : 'rag_opportunity_v1';

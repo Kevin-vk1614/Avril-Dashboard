@@ -26,11 +26,15 @@ Ejemplos de base URL:
 
 | `model` | Proveedor |
 |---|---|
-| `auto` (default) / ausente | Genérico si `INFERENCE_*` está configurado; si no, Venice; si no, bridge. |
-| `openai` | Genérico (error claro si falta configuración). |
-| `venice` | Venice (opcional). |
+| `auto` (default) / ausente | **Venice/DeepSeek primero**; si no está configurado, `INFERENCE_*`; si tampoco, bridge. |
+| `openai` | Genérico (error claro si falta configuración). No cae a Venice. |
+| `venice` | Venice (error claro si falta `VENICE_INFERENCE_KEY`/`VENICE_ADMIN_KEY`). No cae al genérico. |
 | `codex` / `opus` | Bridge OpenClaw (opcional). |
 | `mock` | Solo dev, solo modo agente, marcado como MOCK. |
+
+La **misma** resolución (`resolveAutoInferenceConfig`) la usa la compactación de
+I02: Venice/DeepSeek primero, genérico después. Así un despliegue DeepSeek/NIM no
+necesita Venice para resumir memoria.
 
 La respuesta incluye `provider` para saber qué se usó. Si falta configuración, el error es
 `INFERENCE_CONFIG_MISSING` con los nombres de las variables faltantes; no se inventa respuesta.

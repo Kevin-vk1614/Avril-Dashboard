@@ -1,3 +1,4 @@
+import { forbiddenResponse, orgRequiredResponse, readActiveOrg, sessionBelongsToOrg } from '@/src/lib/orgSession';
 import { NextResponse } from 'next/server';
 import { getClientIp, hitRateLimit, rejectLargePayload, requireDashboardToken } from '@/src/lib/apiSecurity';
 import { getChatIgnitionDraft, getDefaultOrganizationId } from '@/src/lib/convexServer';
@@ -96,7 +97,9 @@ export async function POST(req: Request) {
       );
     }
 
-    const organizationId = body.organizationId?.trim() || (await getDefaultOrganizationId());
+    const org = readActiveOrg(req);
+    if (!org) return orgRequiredResponse();
+    const organizationId = org.organizationId;
     const draftCompany =
       draft && typeof draft === 'object'
         ? (() => {

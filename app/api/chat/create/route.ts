@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { getClientIp, hitRateLimit, requireDashboardToken } from '@/src/lib/apiSecurity';
 import { createChat } from '@/src/lib/convexServer';
+import { readActiveOrg } from '@/src/lib/orgSession';
 
 export async function POST(req: Request) {
   if (!requireDashboardToken(req)) {
@@ -20,9 +21,12 @@ export async function POST(req: Request) {
       subArea?: 'Grants' | 'Competitors' | 'Deploy' | 'Alerts';
     };
     const title = (body.title || 'New Chat').slice(0, 80);
+    const org = readActiveOrg(req);
+    if (!org) return NextResponse.json({ error: 'organization_required' }, { status: 409 });
+
     const chatId = await createChat({
       title,
-      organizationId: body.organizationId,
+      organizationId: org.organizationId,
       area: body.area,
       subArea: body.subArea,
     });

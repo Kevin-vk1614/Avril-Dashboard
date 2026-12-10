@@ -33,7 +33,7 @@ export function MarketingFooterCTA() {
         <p className="max-w-lg text-pretty text-lg leading-relaxed text-muted-foreground">{c.description}</p>
         <div className="flex flex-wrap items-center justify-center gap-3">
           <MarketingBrandButton label={c.ctaSecondary} href="/start/idea" />
-          <CosmicButton href="/get-started">{c.ctaPrimary}</CosmicButton>
+          <CosmicButton href="/home">{c.ctaPrimary}</CosmicButton>
         </div>
       </div>
     </SectionBackdrop>

@@ -19,7 +19,7 @@ function callbackUrl() {
   return `${convexSite.replace(/\/$/, '')}/webhooks/deployer`;
 }
 
-export const deployOpenClawInstance = action({
+export const deployOpenClawInstance: any = action({
   args: { ideaId: v.optional(v.id('founderIdeas')) },
   handler: async (ctx, args) => {
     const serverSecret = requireServerSecret();

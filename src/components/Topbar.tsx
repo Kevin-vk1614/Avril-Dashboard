@@ -1,14 +1,17 @@
 'use client';
 import Link from 'next/link';
-import { usePathname } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 import { useState } from 'react';
-import { Home, Menu } from 'lucide-react';
+import { ArrowLeft, Database, Home, Menu } from 'lucide-react';
 import { useWaaP } from './WaaPProvider';
 import ThemePillarToggle from './ThemePillarToggle';
+import WorkspaceSwitcher from './WorkspaceSwitcher';
+import { useActiveWorkspace } from '@/src/hooks/useActiveWorkspace';
 import { cn } from '@/lib/utils';
 
 const TITLES: Record<string, string> = {
-  '/home': 'Menu',
+  '/home': 'Workspace',
+  '/data': 'Datos',
   '/start/idea': 'Build from my idea',
   '/founder/control-plane': 'Founder Control Plane',
   '/verify': 'Verification',
@@ -34,8 +37,13 @@ export default function Topbar({ menuOpen, onMenuToggle }: TopbarProps) {
     (pathname.startsWith('/agents') ? 'Agents' : undefined) ??
     'Avril Dashboard';
   const { address, logout } = useWaaP();
+  const router = useRouter();
+  const workspace = useActiveWorkspace();
   const [copied, setCopied] = useState(false);
   const isHome = pathname === '/home' || pathname === '/';
+  const isOffice = pathname === '/agents/office' || pathname.startsWith('/agents/office/');
+  const showDataLink =
+    pathname !== '/data' && !workspace.loading && Boolean(workspace.activeOrganizationId);
 
   const handleCopy = async () => {
     if (!address) return;
@@ -63,6 +71,21 @@ export default function Topbar({ menuOpen, onMenuToggle }: TopbarProps) {
         </button>
         {!isHome ? (
           <Link
+            href={isOffice ? '/home' : '/agents/office'}
+            aria-label={isOffice ? 'Volver al workspace' : 'Volver a Office'}
+            title={isOffice ? 'Volver al workspace' : 'Volver a Office'}
+            className={cn(
+              'inline-flex items-center gap-1.5 rounded-lg border border-white/10 px-2.5 py-1.5',
+              'text-xs font-heading text-muted transition-colors',
+              'hover:bg-white/10 hover:text-white smooth-transition',
+            )}
+          >
+            <ArrowLeft className="h-3.5 w-3.5" aria-hidden />
+            <span className="hidden sm:inline">{isOffice ? 'Workspace' : 'Office'}</span>
+          </Link>
+        ) : null}
+        {!isHome && !isOffice ? (
+          <Link
             href="/home"
             aria-label="Go to home"
             className={cn(
@@ -72,10 +95,25 @@ export default function Topbar({ menuOpen, onMenuToggle }: TopbarProps) {
             )}
           >
             <Home className="h-3.5 w-3.5" aria-hidden />
-            <span className="hidden sm:inline">Home</span>
+            <span className="hidden sm:inline">Workspace</span>
           </Link>
         ) : null}
         <h1 className="font-heading text-base font-semibold text-foreground">{title}</h1>
+        <WorkspaceSwitcher />
+        {showDataLink ? (
+          <Link
+            href="/data"
+            className={cn(
+              'inline-flex items-center gap-1.5 rounded-lg border border-white/10 px-2.5 py-1.5',
+              'text-xs font-heading text-muted transition-colors',
+              'hover:bg-white/10 hover:text-white smooth-transition',
+            )}
+            aria-label="Abrir Datos"
+          >
+            <Database className="h-3.5 w-3.5" aria-hidden />
+            <span className="hidden sm:inline">Datos</span>
+          </Link>
+        ) : null}
       </div>
 
       <div className="flex items-center gap-3 md:gap-4">
@@ -88,7 +126,15 @@ export default function Topbar({ menuOpen, onMenuToggle }: TopbarProps) {
             {copied ? 'Copied' : 'Copy address'}
           </button>
         )}
-        <button onClick={() => void logout()} className="btn-ghost text-xs">
+        <button
+          onClick={() => {
+            void (async () => {
+              await logout();
+              router.push('/');
+            })();
+          }}
+          className="btn-ghost text-xs"
+        >
           Logout
         </button>
       </div>

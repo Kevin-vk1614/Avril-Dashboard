@@ -3,6 +3,8 @@
  * initializes before every connection, and never sends cookies or credentials.
  */
 
+import { safeMcpTransport, type McpTransport } from './mcpSecurity.ts';
+
 export type JsonSchema = {
   type?: string | string[];
   properties?: Record<string, JsonSchema>;
@@ -52,6 +54,12 @@ const DEFAULT_TIMEOUT_MS = 30_000;
 const MAX_MESSAGE_CHARS = 300;
 const MAX_RESULT_ITEMS = 5;
 let nextId = 1;
+let mcpTransport: McpTransport = safeMcpTransport;
+
+/** Solo tests: permite sustituir el transporte HTTPS por un mock. */
+export function __setMcpTransportForTests(transport: McpTransport | null): void {
+  mcpTransport = transport ?? safeMcpTransport;
+}
 
 function compactText(raw: unknown, max: number): string {
   let value = String(raw ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ');
@@ -70,6 +78,19 @@ export function sanitizeMessage(raw: unknown): string {
   text = text.replace(/mailto:\S+/gi, '[redacted]');
   text = text.replace(/\s+/g, ' ').trim();
   return text.length > MAX_MESSAGE_CHARS ? `${text.slice(0, MAX_MESSAGE_CHARS)}...` : text;
+}
+
+/** Redacción de secretos sin truncar el contenido útil (máx. 200k). */
+export function sanitizeText(raw: unknown, max = 200_000): string {
+  let text = String(raw ?? '');
+  text = text.replace(/\bBearer\s+[^\s,;"']+/gi, 'Bearer [redacted]');
+  text = text.replace(/\b(cookie|set-cookie)\s*[:=]\s*[^\r\n,;]+/gi, '$1=[redacted]');
+  text = text.replace(/\b(api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret)\s*[:=]\s*[^\s,;&"']+/gi, '$1=[redacted]');
+  text = text.replace(/([?&](?:key|token|access_token|api_key|secret)=)[^&#\s]+/gi, '$1[redacted]');
+  text = text.replace(/mailto:\S+/gi, '[redacted]');
+  text = text.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, ' ');
+  if (text.length > max) return `${text.slice(0, max)}\n[Resultado truncado por tamaño; el original queda en la actividad.]`;
+  return text;
 }
 
 export function classifyToolError(text: string): McpErrorKind {
@@ -140,6 +161,7 @@ async function postRpc(
   params: Record<string, unknown>,
   timeoutMs: number,
   session?: { id?: string; protocolVersion?: string },
+  authHeaders: Record<string, string> = {},
 ): Promise<McpResult<RpcSuccess>> {
   const id = nextId++;
   const started = Date.now();
@@ -152,9 +174,9 @@ async function postRpc(
     };
     if (session?.protocolVersion) headers['MCP-Protocol-Version'] = session.protocolVersion;
     if (session?.id) headers['MCP-Session-Id'] = session.id;
-    const res = await fetch(endpoint, {
+    const res = await mcpTransport(endpoint, {
       method: 'POST',
-      headers,
+      headers: { ...headers, ...authHeaders },
       body: JSON.stringify({ jsonrpc: '2.0', id, method, params }),
       signal: controller.signal,
       redirect: 'error',
@@ -209,6 +231,7 @@ async function postInitializedNotification(
   endpoint: string,
   timeoutMs: number,
   session: { id?: string; protocolVersion: string },
+  authHeaders: Record<string, string> = {},
 ): Promise<McpResult<null>> {
   const started = Date.now();
   const controller = new AbortController();
@@ -220,9 +243,9 @@ async function postInitializedNotification(
       'MCP-Protocol-Version': session.protocolVersion,
     };
     if (session.id) headers['MCP-Session-Id'] = session.id;
-    const res = await fetch(endpoint, {
+    const res = await mcpTransport(endpoint, {
       method: 'POST',
-      headers,
+      headers: { ...headers, ...authHeaders },
       body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} }),
       signal: controller.signal,
       redirect: 'error',
@@ -252,17 +275,21 @@ export type McpConnection = {
 };
 
 /** Initialize a server session, then send the required initialized notification. */
-export async function connectMcp(endpoint = YOU_MCP_FREE_ENDPOINT, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<McpResult<McpConnection>> {
+export async function connectMcp(
+  endpoint = YOU_MCP_FREE_ENDPOINT,
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+  connectionOptions: { headers?: Record<string, string> } = {},
+): Promise<McpResult<McpConnection>> {
   const init = await postRpc(endpoint, 'initialize', {
     protocolVersion: MCP_PROTOCOL_VERSION,
     capabilities: {},
     clientInfo: { name: 'avril-swarmy', version: '1.0.0' },
-  }, timeoutMs);
+  }, timeoutMs, undefined, connectionOptions.headers);
   if (!init.ok) return init;
   const negotiated = init.data.reply.result?.protocolVersion;
   if (typeof negotiated !== 'string') return failed('protocol', 'Initialize response did not include protocolVersion.', init.latencyMs, init.httpStatus);
   const session = { id: init.data.sessionId, protocolVersion: negotiated };
-  const notification = await postInitializedNotification(endpoint, timeoutMs, session);
+  const notification = await postInitializedNotification(endpoint, timeoutMs, session, connectionOptions.headers);
   if (!notification.ok) return notification;
 
   const connection: McpConnection = {
@@ -270,7 +297,7 @@ export async function connectMcp(endpoint = YOU_MCP_FREE_ENDPOINT, timeoutMs = D
     protocolVersion: negotiated,
     ...(session.id ? { sessionId: session.id } : {}),
     async listTools() {
-      const res = await postRpc(endpoint, 'tools/list', {}, timeoutMs, session);
+      const res = await postRpc(endpoint, 'tools/list', {}, timeoutMs, session, connectionOptions.headers);
       if (!res.ok) return res;
       const tools = Array.isArray(res.data.reply.result?.tools) ? res.data.reply.result.tools as McpTool[] : [];
       return { ok: true, data: tools, latencyMs: res.latencyMs, httpStatus: res.httpStatus };
@@ -282,14 +309,24 @@ export async function connectMcp(endpoint = YOU_MCP_FREE_ENDPOINT, timeoutMs = D
         const problem = validateArgs(tool.inputSchema, args);
         if (problem) return failed('validation', problem, 0);
       }
-      const res = await postRpc(endpoint, 'tools/call', { name, arguments: args }, options.timeoutMs ?? timeoutMs, session);
+      const res = await postRpc(endpoint, 'tools/call', { name, arguments: args }, options.timeoutMs ?? timeoutMs, session, connectionOptions.headers);
       if (!res.ok) return res;
       const result = res.data.reply.result ?? {};
-      const first = Array.isArray(result.content) ? result.content.find((c: any) => c?.type === 'text') : undefined;
-      const text = typeof first?.text === 'string' ? first.text : '';
+      const content = Array.isArray(result.content)
+        ? result.content
+            .filter((block: any) => block && typeof block === 'object')
+            .map((block: any) => ({
+              type: typeof block.type === 'string' ? block.type : 'text',
+              ...(typeof block.text === 'string' ? { text: block.text } : {}),
+            }))
+        : [];
+      const rawText = content
+        .filter((block: McpContentBlock) => block.type === 'text' && typeof block.text === 'string')
+        .map((block: McpContentBlock) => String(block.text))
+        .join('\n\n');
       if (result.isError) {
         return failed(
-          classifyToolError(text),
+          classifyToolError(rawText),
           'MCP tool returned an error.',
           res.latencyMs,
           res.httpStatus,
@@ -297,13 +334,26 @@ export async function connectMcp(endpoint = YOU_MCP_FREE_ENDPOINT, timeoutMs = D
         );
       }
       let structured: unknown = result.structuredContent;
-      if (structured === undefined && text) {
-        try { structured = JSON.parse(text); } catch { structured = undefined; }
+      if (structured === undefined && rawText) {
+        try { structured = JSON.parse(rawText); } catch { structured = undefined; }
+      }
+      const text = sanitizeText(rawText);
+      const urls = new Set<string>();
+      for (const match of rawText.matchAll(/https?:\/\/[^\s"'<>)\]}]+/gi)) {
+        if (match[0]) urls.add(match[0]);
       }
       const requestId = (structured as any)?.metadata?.search_uuid;
       return {
         ok: true,
-        data: { structured, text: sanitizeMessage(text), requestId: typeof requestId === 'string' ? requestId : undefined },
+        data: {
+          structured,
+          text,
+          content,
+          citations: Array.from(urls).slice(0, 50),
+          bytes: Buffer.byteLength(rawText, 'utf8'),
+          truncated: rawText.length > text.length,
+          requestId: typeof requestId === 'string' ? requestId : undefined,
+        },
         latencyMs: res.latencyMs,
         httpStatus: res.httpStatus,
       };
@@ -351,7 +401,17 @@ export function validateArgs(schema: JsonSchema | undefined, args: Record<string
   return null;
 }
 
-export type ToolCallData = { structured: unknown; text: string; requestId?: string };
+export type McpContentBlock = { type: string; text?: string };
+
+export type ToolCallData = {
+  structured: unknown;
+  text: string;
+  content: McpContentBlock[];
+  citations: string[];
+  bytes: number;
+  truncated: boolean;
+  requestId?: string;
+};
 
 /** Backwards-compatible call helper; performs initialize before tools/call. */
 export async function callTool(
@@ -382,6 +442,19 @@ function safeResultUrl(raw: unknown): string {
 }
 
 /** At most five short, sanitized snippets. Never returns full page content. */
+/** Extrae pares título/URL de texto MCP (Exa y otros servidores sin structuredContent). */
+export function extractTextItems(text: string, max = 10): Array<{ title: string; url: string; description: null }> {
+  const items: Array<{ title: string; url: string; description: null }> = [];
+  const pattern = /(?:^|\n)Title:\s*([^\n]+)\nURL:\s*(https?:\/\/[^\s]+)/gi;
+  for (const match of text.matchAll(pattern)) {
+    if (items.length >= max) break;
+    const title = sanitizeMessage(match[1]);
+    const url = safeResultUrl(match[2]);
+    if (title && url) items.push({ title, url, description: null });
+  }
+  return items;
+}
+
 export function compactSearchResults(structured: unknown, max = 3) {
   const web = (structured as any)?.results?.web;
   if (!Array.isArray(web)) return [];

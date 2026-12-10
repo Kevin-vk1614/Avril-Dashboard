@@ -5,8 +5,10 @@ import { useEffect } from 'react';
 import { usePathname } from 'next/navigation';
 import {
   Activity,
+  BookOpen,
   Building2,
   Cpu,
+  Database,
   Home,
   MessageSquare,
   SlidersHorizontal,
@@ -14,6 +16,7 @@ import {
   Wallet,
 } from 'lucide-react';
 import GlassIcons, { type GlassIconItem } from '@/components/ui/glass-icons';
+import { useActiveWorkspace } from '@/src/hooks/useActiveWorkspace';
 
 const NAV_BASE: Array<{
   href: string;
@@ -24,6 +27,8 @@ const NAV_BASE: Array<{
   { href: '/home', label: 'Home', color: 'cyan', icon: <Home className="w-5 h-5 text-white" /> },
   { href: '/profile', label: 'Profile', color: 'cyan', icon: <UserRound className="w-5 h-5 text-white" /> },
   { href: '/agents/office', label: 'Office', color: 'cyan', icon: <Building2 className="w-5 h-5 text-white" /> },
+  { href: '/blueprint', label: 'Blueprint', color: 'cyan', icon: <BookOpen className="w-5 h-5 text-white" /> },
+  { href: '/data', label: 'Datos', color: 'cyan', icon: <Database className="w-5 h-5 text-white" /> },
   { href: '/agents/swarmy', label: 'Runs', color: 'cyan', icon: <Activity className="w-5 h-5 text-white" /> },
   { href: '/chats', label: 'Chats', color: 'cyan', icon: <MessageSquare className="w-5 h-5 text-white" /> },
   { href: '/wallets', label: 'Wallets', color: 'cyan', icon: <Wallet className="w-5 h-5 text-white" /> },
@@ -48,6 +53,7 @@ type NavDrawerProps = {
 /** Full-screen overlay with glass icon grid centered on the page (hamburger). */
 export default function NavDrawer({ open, onClose }: NavDrawerProps) {
   const pathname = usePathname();
+  const workspace = useActiveWorkspace();
 
   useEffect(() => {
     if (!open) return;
@@ -58,7 +64,9 @@ export default function NavDrawer({ open, onClose }: NavDrawerProps) {
     return () => window.removeEventListener('keydown', onKey);
   }, [open, onClose]);
 
-  const items: GlassIconItem[] = NAV_BASE.map((item) => ({
+  const items: GlassIconItem[] = NAV_BASE.filter(
+    (item) => item.href !== '/data' || (!workspace.loading && Boolean(workspace.activeOrganizationId))
+  ).map((item) => ({
     href: item.href,
     label: item.label,
     color: item.color,

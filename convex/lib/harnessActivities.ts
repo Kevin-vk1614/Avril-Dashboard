@@ -13,7 +13,7 @@
  * `script/harness-activity-adapters.mjs`. Nada de actividades decorativas.
  */
 
-export const HARNESS_TYPES = ['support', 'b2b', 'prospecting', 'marketing'] as const;
+export const HARNESS_TYPES = ['support', 'b2b', 'prospecting', 'marketing', 'research'] as const;
 export type HarnessType = (typeof HARNESS_TYPES)[number];
 
 export const ACTIVITY_KEYS = [
@@ -26,9 +26,67 @@ export const ACTIVITY_KEYS = [
   'incident_triage',
   'account_qualification',
   'github_discovery',
+  'discover_prospects',
   'site_audit',
+  // Research (Avril-Research-Harness v0.2, cinco fases ordenadas)
+  'research_plan',
+  'research_evidence',
+  'research_analysis',
+  'research_review',
+  'research_recommendation',
 ] as const;
 export type ActivityKey = (typeof ACTIVITY_KEYS)[number];
+
+/**
+ * Actividades del sistema: no pertenecen a un arnés concreto ni tienen input
+ * fijo en el catálogo. Se encolan en la misma cola y las ejecuta el mismo
+ * worker, pero el validador por arnés no aplica.
+ *
+ * `extension_invoke` NO está en READ_ONLY_ACTIVITY_KEYS a propósito: si el worker
+ * muere a mitad, la actividad queda `blocked` para revisión humana.
+ */
+export const SYSTEM_ACTIVITY_KEYS = ['extension_invoke', 'agent_delegate_turn'] as const;
+export type SystemActivityKey = (typeof SYSTEM_ACTIVITY_KEYS)[number];
+
+const SYSTEM_ACTIVITY_SET = new Set<string>(SYSTEM_ACTIVITY_KEYS);
+
+export function isSystemActivity(value: unknown): value is SystemActivityKey {
+  return typeof value === 'string' && SYSTEM_ACTIVITY_SET.has(value);
+}
+
+/**
+ * Allowlist de recuperación automática.
+ *
+ * Solo estas actividades pueden reencolarse si el worker muere después del
+ * claim. Todas leen fuentes externas y/o escriben artefactos temporales dentro
+ * de un directorio efímero; ninguna publica, envía ni muta un sistema externo.
+ *
+ * Regla S01: una actividad nueva NO se añade aquí por defecto. Si no está en la
+ * lista, una interrupción la deja `blocked` para revisión humana. Si un adaptador
+ * existente cambia a un efecto externo de escritura, hay que quitar su key.
+ */
+export const READ_ONLY_ACTIVITY_KEYS = [
+  'support_ticket_triage',
+  'b2b_intake_original',
+  'github_discovery_original',
+  'marketing_campaign',
+  'incident_triage',
+  'account_qualification',
+  'github_discovery',
+  'site_audit',
+  'research_plan',
+  'research_evidence',
+  'research_analysis',
+  'research_review',
+  'research_recommendation',
+] as const;
+
+const READ_ONLY_ACTIVITY_SET = new Set<string>(READ_ONLY_ACTIVITY_KEYS);
+
+export function isReadOnlyActivity(value: unknown): boolean {
+  return typeof value === 'string' && READ_ONLY_ACTIVITY_SET.has(value);
+}
+
 
 export type InputFieldType = 'text' | 'url' | 'number' | 'textarea' | 'select';
 
@@ -57,6 +115,8 @@ export type ActivityDef = {
   origin: 'original' | 'additional';
   sourceUrl?: string;
   inputFields: InputField[];
+  /** Si el servidor exige una misión explícita para encolar esta actividad. */
+  requiresMission?: boolean;
 };
 
 export type HarnessDef = {
@@ -86,6 +146,30 @@ const DEFAULT_SUPPORT_TICKET = JSON.stringify(
   null,
   2
 );
+
+const SYSTEM_ACTIVITY_DEFS: Record<SystemActivityKey, ActivityDef> = {
+  extension_invoke: {
+    key: 'extension_invoke' as ActivityKey,
+    label: 'Invocar extensión',
+    description: 'Invoca una tool de una capacidad asignada al agente. La ejecuta el worker.',
+    defaultTitle: 'Invocar extensión',
+    origin: 'additional',
+    inputFields: [],
+  },
+  /**
+   * P3.2 — actividad interna del orquestador. No se asigna desde la UI: la
+   * crea `delegate_to_agent` y el runner la cierra cuando termina el run.
+   */
+  agent_delegate_turn: {
+    key: 'agent_delegate_turn' as ActivityKey,
+    label: 'Turno de delegación',
+    description:
+      'Run aislado de un especialista. La crea el orquestador; el worker lanza el runner y el runner cierra la actividad con el estado real.',
+    defaultTitle: 'Turno de delegación',
+    origin: 'additional',
+    inputFields: [],
+  },
+};
 
 export const HARNESS_CATALOG: Record<HarnessType, HarnessDef> = {
   prospecting: {
@@ -127,6 +211,88 @@ export const HARNESS_CATALOG: Record<HarnessType, HarnessDef> = {
             min: 5,
             max: 40,
             help: 'Cada candidato consume llamadas a la API de GitHub. Sin GITHUB_TOKEN se limita solo.',
+          },
+        ],
+      },
+      {
+        key: 'discover_prospects',
+        label: 'Descubrir prospectos (general)',
+        requiresMission: true,
+        description:
+          'Busca personas u organizaciones con una capacidad de búsqueda habilitada, verifica evidencia pública y persiste hasta N candidatos nuevos en una colección de Avril Data. No contacta a nadie.',
+        defaultTitle: 'Descubrimiento de prospectos',
+        origin: 'additional',
+        inputFields: [
+          {
+            key: 'objective',
+            label: 'Objetivo de la búsqueda',
+            type: 'textarea',
+            required: true,
+            placeholder: 'Encontrar 3 AI builders que construyan agentes y tengan perfil público verificable.',
+            help: 'Describe qué personas u organizaciones buscas y para qué. Es obligatorio.',
+            rows: 3,
+          },
+          {
+            key: 'entityType',
+            label: 'Tipo de entidad',
+            type: 'select',
+            defaultValue: 'person',
+            options: [
+              { value: 'person', label: 'Persona profesional' },
+              { value: 'organization', label: 'Organización' },
+              { value: 'auto', label: 'Indiferente (decide la evidencia)' },
+            ],
+            help: 'Filtra perfiles de repositorios u organizaciones cuando buscas personas.',
+          },
+          {
+            key: 'icp',
+            label: 'Criterios de encaje (ICP)',
+            type: 'textarea',
+            placeholder: 'AI builders, fundadores técnicos, interesados en agentes sin administrar infraestructura.',
+            help: 'Criterios positivos y negativos. Se usan para la consulta y para calificar la evidencia.',
+            rows: 3,
+          },
+          {
+            key: 'quantity',
+            label: 'Registros nuevos objetivo',
+            type: 'number',
+            defaultValue: 3,
+            min: 1,
+            max: 10,
+            help: 'La actividad se detiene al alcanzar esta cantidad de registros nuevos.',
+          },
+          {
+            key: 'collectionKey',
+            label: 'Colección destino (Avril Data)',
+            type: 'text',
+            required: true,
+            placeholder: 'o1_prospectos_piloto',
+            help: 'Clave de una colección existente de la organización con escritura de agentes.',
+          },
+          {
+            key: 'sourceKey',
+            label: 'Fuente de búsqueda (opcional)',
+            type: 'text',
+            placeholder: 'exa | you-free',
+            help: 'Si se omite, se usa la primera capacidad de búsqueda habilitada del agente.',
+          },
+          {
+            key: 'maxSearches',
+            label: 'Máximo de búsquedas',
+            type: 'number',
+            defaultValue: 5,
+            min: 1,
+            max: 5,
+            help: 'Tope de consultas a la fuente de búsqueda.',
+          },
+          {
+            key: 'maxCandidates',
+            label: 'Máximo de candidatos a revisar',
+            type: 'number',
+            defaultValue: 20,
+            min: 1,
+            max: 20,
+            help: 'Tope de resultados que se verifican y evalúan en esta actividad.',
           },
         ],
       },
@@ -306,6 +472,144 @@ export const HARNESS_CATALOG: Record<HarnessType, HarnessDef> = {
       },
     ],
   },
+  research: {
+    key: 'research',
+    label: 'Investigación',
+    description:
+      'Reduce incertidumbre con evidencia: planifica, enlaza fuentes autorizadas, compara alternativas, ataca cada opción y deja una recomendación para revisión humana.',
+    activities: [
+      {
+        key: 'research_plan',
+        label: 'Plan de investigación',
+        description: 'Define objetivo, decisión, preguntas, criterios, restricciones y consultas de búsqueda.',
+        defaultTitle: 'Plan de investigación',
+        origin: 'additional',
+        sourceUrl: 'https://github.com/Avril-Systems/Avril-Research-Harness/tree/b38e8158e3a8fd7de6520e6c4cffa95ee59d911e',
+        requiresMission: true,
+        inputFields: [
+          {
+            key: 'profile',
+            label: 'Perfil (opcional)',
+            type: 'select',
+            options: [
+              { value: '', label: 'Usar el perfil del plan JSON' },
+              { value: 'general', label: 'General' },
+              { value: 'defi', label: 'DeFi' },
+              { value: 'quantitative', label: 'Cuantitativa' },
+              { value: 'scientific', label: 'Científica' },
+              { value: 'market', label: 'Mercado' },
+              { value: 'competitive', label: 'Competencia' },
+              { value: 'business', label: 'Negocio' },
+              { value: 'technology', label: 'Tecnología' },
+              { value: 'custom', label: 'Custom (perfil de la organización)' },
+            ],
+            help: 'Si eliges un perfil, sobrescribe el del JSON. custom requiere un perfil versionado de la organización.',
+          },
+          {
+            key: 'customProfileId',
+            label: 'Perfil custom (opcional)',
+            type: 'text',
+            placeholder: 'growth-research',
+            help: 'ID del perfil custom de la organización; obligatorio si el perfil es custom. La configuración la resuelve el servidor.',
+          },
+          {
+            key: 'plan',
+            label: 'Plan (JSON)',
+            type: 'textarea',
+            required: true,
+            rows: 12,
+            placeholder:
+              '{"profile":"general","objective":"...","decision":"...","questions":["..."],"criteria":["..."],"constraints":["..."],"unknowns":[],"searchQueries":["..."]}',
+            help: 'Objeto JSON: profile (general|defi|quantitative|scientific|market|competitive|business|technology|custom), objective, decision, questions[], criteria[], constraints[], searchQueries[]; unknowns[] opcional.',
+          },
+        ],
+      },
+      {
+        key: 'research_evidence',
+        label: 'Evidencia de investigación',
+        description: 'Enlaza extractos exactos y afirmaciones clasificadas a fuentes autorizadas ya recuperadas.',
+        defaultTitle: 'Evidencia de investigación',
+        origin: 'additional',
+        sourceUrl: 'https://github.com/Avril-Systems/Avril-Research-Harness/tree/b38e8158e3a8fd7de6520e6c4cffa95ee59d911e',
+        requiresMission: true,
+        inputFields: [
+          {
+            key: 'evidence',
+            label: 'Evidencia (JSON)',
+            type: 'textarea',
+            required: true,
+            rows: 12,
+            placeholder:
+              '{"previousActivityId":"act_...","sources":[{"sourceRef":"act_...","excerpt":"...","sourceType":"official_documentation","classification":"primary","limitations":["..."],"lineage":"..."}],"claims":[{"statement":"...","type":"fact","sourceIds":["SRC-1"],"confidence":"high","limitations":["..."]}],"contradictions":[],"gaps":[]}',
+            help: 'previousActivityId del plan completado y sources[] con sourceRef de una actividad autorizada completada; claims[] y contradictions[]/gaps[] opcionales.',
+          },
+        ],
+      },
+      {
+        key: 'research_analysis',
+        label: 'Análisis comparado',
+        description: 'Compara al menos dos opciones contra los checks del perfil y las afirmaciones citadas.',
+        defaultTitle: 'Análisis comparado',
+        origin: 'additional',
+        sourceUrl: 'https://github.com/Avril-Systems/Avril-Research-Harness/tree/b38e8158e3a8fd7de6520e6c4cffa95ee59d911e',
+        requiresMission: true,
+        inputFields: [
+          {
+            key: 'analysis',
+            label: 'Análisis (JSON)',
+            type: 'textarea',
+            required: true,
+            rows: 12,
+            placeholder:
+              '{"previousActivityId":"act_...","options":[{"label":"...","claimIds":["CLM-1"],"tradeoffs":["..."],"risks":["..."],"migration":"...","criteria":["..."]}],"domainChecks":{"alternatives":{"assessment":"...","claimIds":["CLM-1"],"status":"supported"}},"unknowns":[]}',
+            help: 'previousActivityId de la evidencia completada; 2–10 options; domainChecks con los checks del perfil; unknowns[] opcional.',
+          },
+        ],
+      },
+      {
+        key: 'research_review',
+        label: 'Revisión adversarial',
+        description: 'Ataca cada opción y registra riesgos y hallazgos sin resolver.',
+        defaultTitle: 'Revisión adversarial',
+        origin: 'additional',
+        sourceUrl: 'https://github.com/Avril-Systems/Avril-Research-Harness/tree/b38e8158e3a8fd7de6520e6c4cffa95ee59d911e',
+        requiresMission: true,
+        inputFields: [
+          {
+            key: 'review',
+            label: 'Revisión (JSON)',
+            type: 'textarea',
+            required: true,
+            rows: 12,
+            placeholder:
+              '{"previousActivityId":"act_...","findings":[{"optionId":"OPT-1","challenge":"...","claimIds":["CLM-1"],"severity":"high","status":"open","response":"..."}],"limitations":["..."]}',
+            help: 'previousActivityId del análisis completado; findings debe cubrir todas las opciones; limitations[] obligatorio.',
+          },
+        ],
+      },
+      {
+        key: 'research_recommendation',
+        label: 'Recomendación',
+        description: 'Produce una decisión acotada que requiere revisión humana; no autoriza ejecución.',
+        defaultTitle: 'Recomendación de investigación',
+        origin: 'additional',
+        sourceUrl: 'https://github.com/Avril-Systems/Avril-Research-Harness/tree/b38e8158e3a8fd7de6520e6c4cffa95ee59d911e',
+        requiresMission: true,
+        inputFields: [
+          {
+            key: 'recommendation',
+            label: 'Recomendación (JSON)',
+            type: 'textarea',
+            required: true,
+            rows: 12,
+            placeholder:
+              '{"previousActivityId":"act_...","decision":"insufficient_evidence","optionId":null,"claimIds":[],"rationale":"...","whyNot":"...","conditions":["..."],"nextExperiment":"...","unknowns":["..."]}',
+            help: 'previousActivityId de la revisión completada; decision conditional_pilot|no_go|insufficient_evidence; conditions[] y nextExperiment obligatorios.',
+          },
+        ],
+      },
+    ],
+  },
 };
 
 export function isHarnessType(value: unknown): value is HarnessType {
@@ -320,6 +624,7 @@ export function isActivityKey(value: unknown): value is ActivityKey {
 export function getActivityDef(harnessType: HarnessType, activity?: string): ActivityDef {
   const harness = HARNESS_CATALOG[harnessType];
   if (!activity) return harness.activities[0];
+  if (isSystemActivity(activity)) return SYSTEM_ACTIVITY_DEFS[activity];
   const hit = harness.activities.find((a) => a.key === activity);
   if (!hit) throw new Error(`La actividad '${activity}' no existe para el arnés '${harnessType}'.`);
   return hit;
@@ -328,6 +633,7 @@ export function getActivityDef(harnessType: HarnessType, activity?: string): Act
 /** Cada arnés declara una o más actividades; esta valida el par exacto. */
 export function isActivityForHarness(harnessType: unknown, activity: unknown): boolean {
   if (!isHarnessType(harnessType)) return false;
+  if (isSystemActivity(activity)) return true;
   return HARNESS_CATALOG[harnessType].activities.some((a) => a.key === activity);
 }
 

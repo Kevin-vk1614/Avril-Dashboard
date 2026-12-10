@@ -134,7 +134,7 @@ function IdeaBuildPageContent() {
       await signInWithWallet(login);
       await refreshWalletSession();
     } catch (err) {
-      setSignInError(err instanceof Error ? err.message : 'Sign-in failed');
+      setSignInError(err instanceof Error ? err.message : String(err || 'Sign-in failed'));
     } finally {
       setSigningIn(false);
     }

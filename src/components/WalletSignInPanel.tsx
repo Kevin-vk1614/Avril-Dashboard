@@ -2,13 +2,16 @@
 
 import { useState } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { Wallet } from 'lucide-react';
 import { useWaaP } from '@/src/components/WaaPProvider';
 import { signInWithWallet } from '@/src/lib/establishWalletSession';
+import { resolvePostLoginTarget } from '@/src/lib/postLoginTarget';
 import { MarketingBrandButton } from '@/components/marketing/marketing-brand-button';
 
 export function WalletSignInPanel() {
-  const { login, refreshWalletSession } = useWaaP();
+  const { login, loginWithBrowserWallet, refreshWalletSession } = useWaaP();
+  const router = useRouter();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -18,8 +21,23 @@ export function WalletSignInPanel() {
     try {
       await signInWithWallet(login);
       await refreshWalletSession();
+      router.replace(resolvePostLoginTarget());
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Sign-in failed');
+      setError(err instanceof Error ? err.message : String(err || 'Sign-in failed'));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleBrowserWallet() {
+    setBusy(true);
+    setError(null);
+    try {
+      await signInWithWallet(loginWithBrowserWallet);
+      await refreshWalletSession();
+      router.replace(resolvePostLoginTarget());
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err || 'Sign-in failed'));
     } finally {
       setBusy(false);
     }
@@ -45,6 +63,14 @@ export function WalletSignInPanel() {
           onClick={() => void handleSignIn()}
           disabled={busy}
         />
+        <button
+          type="button"
+          onClick={() => void handleBrowserWallet()}
+          disabled={busy}
+          className="text-xs text-muted-foreground underline-offset-4 hover:text-foreground hover:underline disabled:opacity-50"
+        >
+          Usar Wallet del navegador (MetaMask)
+        </button>
         <p className="text-xs text-muted-foreground">Human.tech WaaP · wallet signature secures your session</p>
         <Link href="/" className="inline-block text-xs text-brand hover:underline">
           Back to home

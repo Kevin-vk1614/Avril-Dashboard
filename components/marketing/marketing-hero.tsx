@@ -42,8 +42,14 @@ export function MarketingHero() {
         showCta
         renderCta={() => (
           <div className="flex flex-wrap items-center justify-center gap-3 lg:justify-start">
-            <MarketingBrandButton label={h.ctaSecondary} href="/start/idea" motion="calm" />
-            <CosmicButton href="/get-started">{h.ctaPrimary}</CosmicButton>
+            <MarketingBrandButton
+              label={h.ctaSecondary}
+              onClick={() => {
+                document.getElementById('pillars')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+              }}
+              motion="calm"
+            />
+            <CosmicButton href="/home">{h.ctaPrimary}</CosmicButton>
           </div>
         )}
         showBadges

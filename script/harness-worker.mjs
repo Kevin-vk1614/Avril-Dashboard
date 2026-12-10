@@ -1,20 +1,23 @@
 /**
  * Worker de los 4 arneses (proceso real, aparte del Dashboard).
  *
- *   npm run harness:worker            # escucha la cola y ejecuta
- *   npm run harness:worker:once       # procesa lo que haya en cola y termina
+ *   npm run harness:worker                 # polling legacy (rollback)
+ *   npm run harness:worker:reactive        # suscripción reactiva
+ *   npm run harness:worker:once            # drena la cola y termina
  *   node script/harness-worker.mjs --once --harness=b2b,marketing
  *
- * Flujo:
- *   1. late (heartbeat) como `support` | `b2b` | `prospecting` | `marketing`;
- *   2. reclama atómicamente la siguiente actividad en cola de cada arnés;
- *   3. ejecuta el adaptador real (`script/harness-adapters.mjs`);
- *   4. guarda el resultado completo y emite activity.completed/failed/blocked en Convex.
+ * Flujo reactivo:
+ *   1. se suscribe a `nextQueuedActivities` (una cabeza por arnés);
+ *   2. al cambiar la cola, reclama atómicamente la actividad;
+ *   3. ejecuta el adaptador real y publica el resultado;
+ *   4. heartbeat agrupado cada 45 s y reconciliación de respaldo cada 5 min;
+ *   5. si el worker muere, `leaseExpiresAt` permite reencolarla.
  *
  * El Dashboard NO ejecuta nada por sí mismo: solo encola y lee resultados.
  */
-import { ConvexHttpClient } from 'convex/browser';
+import { ConvexClient, ConvexHttpClient } from 'convex/browser';
 import { anyApi } from 'convex/server';
+import { hostname } from 'node:os';
 import { HARNESS_TYPES, isHarnessType } from '../convex/lib/harnessActivities.ts';
 import { AdapterBlockedError } from './harness-adapters.mjs';
 import { ACTIVITY_ADAPTERS } from './harness-activity-adapters.mjs';
@@ -33,9 +36,12 @@ function argValue(name) {
 }
 
 if (process.argv.includes('--help') || process.argv.includes('-h')) {
-  console.log(`Uso: node script/harness-worker.mjs [--once] [--harness=support,b2b,prospecting,marketing] [--interval=2000]
+  console.log(`Uso: node script/harness-worker.mjs [--once] [--mode=reactive|polling]
+       [--harness=support,b2b,prospecting,marketing,research] [--interval=2000]
+       [--heartbeat=45000] [--fallback=300000] [--lease=600000] [--worker-id=...]
 
-Sin --harness ejecuta los cuatro. --once procesa la cola actual y termina.
+Sin --harness ejecuta los cinco. --once procesa la cola actual y termina.
+Default: --mode=polling (rollback). Para el worker reactivo: --mode=reactive.
 Necesita en .env.local (o el entorno):
   CONVEX_URL | NEXT_PUBLIC_CONVEX_URL
   CONVEX_SERVER_SECRET
@@ -43,6 +49,13 @@ Necesita en .env.local (o el entorno):
   SWARMY_WORKSPACE_ID
 Opcional:
   GITHUB_TOKEN  (sube el límite de la API de GitHub para prospección)
+  WORKER_ID     (identidad estable para lease/recuperación)
+  WORKER_INTERVAL_MS  (polling; default 2000)
+  WORKER_HEARTBEAT_MS (default 45000)
+  WORKER_FALLBACK_MS  (default 300000)
+  WORKER_LEASE_MS     (default 600000)
+  WORKER_BATCH_HEARTBEAT=false (rollback a heartbeat individual)
+  WORKER_RECLAIM=false         (desactiva recuperación de leases)
 
 Scheduler de metacognición (opcional; si falta, el worker sigue operando):
   NEXT_PUBLIC_APP_URL | METACOGNITION_APP_URL
@@ -52,7 +65,42 @@ Scheduler de metacognición (opcional; si falta, el worker sigue operando):
 }
 
 const ONCE = process.argv.includes('--once');
-const INTERVAL_MS = Math.max(500, Number(argValue('--interval')) || 2000);
+const MODE_ARG = argValue('--mode').trim().toLowerCase();
+const MODE = (MODE_ARG || process.env.WORKER_MODE || 'polling').toLowerCase();
+if (MODE !== 'polling' && MODE !== 'reactive') {
+  console.error("ERROR: --mode/WORKER_MODE debe ser 'polling' o 'reactive'.");
+  process.exit(2);
+}
+const REACTIVE = MODE === 'reactive';
+const INTERVAL_MS = Math.max(
+  500,
+  Number(process.env.WORKER_INTERVAL_MS || argValue('--interval')) || 2000
+);
+// En modo reactivo el heartbeat es la principal fuente de calls en idle.
+const HEARTBEAT_MS = Math.max(
+  15_000,
+  Number(process.env.WORKER_HEARTBEAT_MS || argValue('--heartbeat')) || 45_000
+);
+// Reconciliación de seguridad: cubre updates perdidos y caídas largas del WebSocket.
+const FALLBACK_MS = Math.max(
+  30_000,
+  Number(process.env.WORKER_FALLBACK_MS || argValue('--fallback')) || 5 * 60_000
+);
+// Si el worker muere, el barrido reencola la actividad al vencer el lease.
+const LEASE_MS = Math.max(
+  30_000,
+  Number(process.env.WORKER_LEASE_MS || argValue('--lease')) || 10 * 60_000
+);
+const BATCH_HEARTBEAT = (process.env.WORKER_BATCH_HEARTBEAT ?? 'true') !== 'false';
+const RECLAIM = (process.env.WORKER_RECLAIM ?? 'true') !== 'false';
+/** P3.2 — antigüedad para declarar abandonado un run de delegación. */
+const DELEGATION_STALE_MS = Math.max(
+  60_000,
+  Number(process.env.DELEGATION_STALE_MS) || 20 * 60_000
+);
+const WORKER_ID = (argValue('--worker-id') || process.env.WORKER_ID || `worker-${hostname()}-${process.pid}`)
+  .replace(/[^A-Za-z0-9_.:-]/g, '-')
+  .slice(0, 128);
 const requested = argValue('--harness')
   .split(',')
   .map((s) => s.trim())
@@ -89,11 +137,48 @@ let lastMetacognitionAt = 0;
 let metacognitionWarning = false;
 let metacognitionRunning = false;
 
-const client = new ConvexHttpClient(CONVEX_URL);
+const httpClient = new ConvexHttpClient(CONVEX_URL);
+let reactiveClient = null;
+if (REACTIVE) {
+  let WebSocketImpl = globalThis.WebSocket;
+  if (typeof WebSocketImpl === 'undefined') {
+    try {
+      const wsModule = await import('ws');
+      WebSocketImpl = wsModule.WebSocket ?? wsModule.default;
+    } catch {
+      console.error('ERROR: WORKER_MODE=reactive requiere WebSocket global (Node 22+) o el paquete ws.');
+      process.exit(1);
+    }
+  }
+  reactiveClient = new ConvexClient(CONVEX_URL, {
+    logger: false,
+    ...(WebSocketImpl ? { webSocketConstructor: WebSocketImpl } : {}),
+    onServerDisconnectError: (message) => log('worker', `WebSocket disconnect: ${message}`),
+  });
+}
+const client = reactiveClient ?? httpClient;
 const api = anyApi.serverOrchestration;
 const busy = Object.fromEntries(HARNESS_TYPES.map((h) => [h, false]));
 let lastHeartbeat = 0;
 let stopping = false;
+let lastNotificationAt = 0;
+let lastReconcileAt = 0;
+let wasConnected = false;
+let headsSubscription = null;
+let connectionSubscription = null;
+const pendingHarnesses = new Set();
+let wakeResolvers = [];
+const stats = {
+  claims: 0,
+  claimHits: 0,
+  heartbeats: 0,
+  notifications: 0,
+  reconciles: 0,
+  requeues: 0,
+  blocked: 0,
+  completed: 0,
+  errors: 0,
+};
 
 function log(harness, message, activityId) {
   const suffix = activityId ? ` ${activityId}` : '';
@@ -112,22 +197,213 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function wakeUp() {
+  const resolvers = wakeResolvers;
+  wakeResolvers = [];
+  for (const resolve of resolvers) resolve();
+}
+
+function waitForWake(ms) {
+  return new Promise((resolve) => {
+    let settled = false;
+    let wake = null;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      resolve();
+    };
+    wake = () => {
+      clearTimeout(timer);
+      finish();
+    };
+    const timer = setTimeout(() => {
+      wakeResolvers = wakeResolvers.filter((entry) => entry !== wake);
+      finish();
+    }, ms);
+    wakeResolvers.push(wake);
+  });
+}
+
+function onHeads(heads) {
+  lastNotificationAt = Date.now();
+  stats.notifications += 1;
+  let added = false;
+  for (const head of heads ?? []) {
+    if (!head) continue;
+    const lane =
+      typeof head.executionHarnessType === 'string'
+        ? head.executionHarnessType
+        : typeof head.harnessType === 'string'
+          ? head.harnessType
+          : '';
+    if (!lane || !selected.includes(lane)) continue;
+    pendingHarnesses.add(lane);
+    added = true;
+  }
+  if (added) wakeUp();
+}
+
+/**
+ * Recupera filas antiguas que no tienen carril de ejecución (p. ej. las que se
+ * crearon con harnessType='orchestrator'). No borra ni cambia la atribución:
+ * solo rellena ejecución/agente/idempotencia y deja un evento de recuperación.
+ */
+async function recoverLegacyLanes() {
+  try {
+    const result = await client.mutation(api.recoverLegacyActivityExecutionLanes, {
+      serverSecret: SERVER_SECRET,
+      tenantId: TENANT_ID,
+      workerId: WORKER_ID,
+    });
+    if (result?.recovered) {
+      log('worker', `recuperadas ${result.recovered} actividad(es) legadas a un carril válido.`);
+    }
+  } catch (err) {
+    log('worker', `recuperación de carriles legados falló: ${sanitizeError(err)}`);
+  }
+}
+
+/** Reencola actividades running cuyo lease venció (o que eran de este worker antes de reiniciar). */
+async function requeueExpired(includeOwn = false) {
+  if (!RECLAIM) return;
+  try {
+    const result = await client.mutation(api.requeueExpiredActivities, {
+      serverSecret: SERVER_SECRET,
+      tenantId: TENANT_ID,
+      // includeOwn solo en el arranque: en un reconnect no debe reencolar
+      // la actividad que este mismo worker está ejecutando.
+      ...(includeOwn ? { workerId: WORKER_ID } : {}),
+    });
+    stats.requeues += result?.requeued ?? 0;
+    stats.blocked += result?.blocked ?? 0;
+    if (result?.requeued) {
+      log('worker', `reencoladas ${result.requeued} actividad(es) de lectura con lease vencido.`);
+    }
+    if (result?.blocked) {
+      log(
+        'worker',
+        `bloqueadas ${result.blocked} actividad(es) de escritura/desconocidas para revisión humana.`
+      );
+    }
+  } catch (err) {
+    log('worker', `reclaim falló: ${sanitizeError(err)}`);
+  }
+}
+
+/**
+ * P3.2 — Reconcilia delegaciones abandonadas (proceso muerto/lease vencido).
+ * No re-ejecuta: marca `blocked` para revisión humana y libera la reserva.
+ */
+async function recoverStaleDelegations() {
+  try {
+    const result = await client.mutation(anyApi.agentDelegations.recoverStaleDelegationsServer, {
+      serverSecret: SERVER_SECRET,
+      maxAgeMs: DELEGATION_STALE_MS,
+      limit: 50,
+    });
+    if (result?.changed) {
+      log('worker', `reconciliadas ${result.changed} delegación(es) abandonada(s).`);
+    }
+  } catch (err) {
+    log('worker', `reconciliación de delegaciones falló: ${sanitizeError(err)}`);
+  }
+}
+
+/**
+ * Reconciliación: snapshot de cabezas + recuperación de leases.
+ * Es el fallback si el WebSocket se cayó o si una actualización se perdió.
+ */
+async function reconcile() {
+  lastReconcileAt = Date.now();
+  stats.reconciles += 1;
+  if (REACTIVE) {
+    try {
+      const heads = await client.query(api.nextQueuedActivities, {
+        serverSecret: SERVER_SECRET,
+        tenantId: TENANT_ID,
+      });
+      onHeads(heads);
+    } catch (err) {
+      log('worker', `reconciliación de cola falló: ${sanitizeError(err)}`);
+    }
+  }
+  await requeueExpired(false);
+  await recoverStaleDelegations();
+}
+
+function startReactiveSubscription() {
+  if (!REACTIVE || !reactiveClient) return;
+
+  headsSubscription = reactiveClient.onUpdate(
+    api.nextQueuedActivities,
+    { serverSecret: SERVER_SECRET, tenantId: TENANT_ID },
+    onHeads,
+    (err) => log('worker', `suscripción de cola falló: ${sanitizeError(err)}`)
+  );
+
+  connectionSubscription = reactiveClient.client.subscribeToConnectionState((state) => {
+    if (state.isWebSocketConnected) {
+      if (!wasConnected) {
+        wasConnected = true;
+        log(
+          'worker',
+          `WebSocket conectado (connectionCount=${state.connectionCount}, retries=${state.connectionRetries})`
+        );
+        void reconcile();
+      }
+      return;
+    }
+    if (wasConnected) {
+      wasConnected = false;
+      log('worker', 'WebSocket desconectado; se espera reconexión automática.');
+    }
+  });
+}
+
 async function heartbeat(force = false) {
-  if (!force && Date.now() - lastHeartbeat < 15_000) return;
+  if (!force && Date.now() - lastHeartbeat < HEARTBEAT_MS) return;
   lastHeartbeat = Date.now();
+
+  const connections = selected.map((harness) => ({
+    connectionId: harness,
+    harnessType: harness,
+    executing: busy[harness] === true,
+    isMock: false,
+  }));
+
+  if (BATCH_HEARTBEAT) {
+    try {
+      await client.mutation(api.pingConnections, {
+        serverSecret: SERVER_SECRET,
+        tenantId: TENANT_ID,
+        connections,
+      });
+      stats.heartbeats += 1;
+      return;
+    } catch (err) {
+      // Rollback/backend viejo: si la mutation agrupada no existe, cae a la legacy.
+      if (!/Could not find public function/i.test(sanitizeError(err))) {
+        log('worker', `heartbeat agrupado falló: ${sanitizeError(err)}`);
+        return;
+      }
+      log('worker', 'pingConnections no existe en el backend; usando heartbeat legacy.');
+    }
+  }
+
   await Promise.all(
-    selected.map(async (harness) => {
+    connections.map(async (connection) => {
       try {
         await client.mutation(api.pingConnection, {
           serverSecret: SERVER_SECRET,
-          connectionId: harness,
+          connectionId: connection.connectionId,
           tenantId: TENANT_ID,
-          harnessType: harness,
-          executing: busy[harness] === true,
+          harnessType: connection.harnessType,
+          executing: connection.executing,
           isMock: false,
         });
+        stats.heartbeats += 1;
       } catch (err) {
-        log(harness, `heartbeat falló: ${sanitizeError(err)}`);
+        log(connection.connectionId, `heartbeat falló: ${sanitizeError(err)}`);
       }
     })
   );
@@ -199,22 +475,31 @@ async function runMetacognitionScheduler(force = false) {
 }
 
 async function claimNext(harness) {
-  return await client.mutation(api.claimNextHarnessActivity, {
+  stats.claims += 1;
+  const claimed = await client.mutation(api.claimNextHarnessActivity, {
     serverSecret: SERVER_SECRET,
     tenantId: TENANT_ID,
     harnessType: harness,
+    executionHarnessType: harness,
+    workerId: WORKER_ID,
+    leaseMs: LEASE_MS,
   });
+  if (claimed) stats.claimHits += 1;
+  return claimed;
 }
 
 async function finish(activity, status, result, error) {
-  await client.mutation(api.completeHarnessActivity, {
+  const outcome = await client.mutation(api.completeHarnessActivity, {
     serverSecret: SERVER_SECRET,
     tenantId: TENANT_ID,
     activityId: activity.activityId,
     status,
+    workerId: WORKER_ID,
     ...(result !== undefined ? { result } : {}),
     ...(error ? { error } : {}),
   });
+  stats.completed += 1;
+  return outcome;
 }
 
 async function loadProspectingHistory() {
@@ -263,6 +548,9 @@ async function emitProspectEvents(activity, result) {
         payload: { ...prospect, runId: activity.runId, activityId: activity.activityId, isMock: false },
         idempotencyKey: `prospecto_${activity.activityId}_${prospect.handle}`,
         humanApprovalRequired: false,
+        activityId: activity.activityId,
+        ...(activity.organizationId ? { organizationId: activity.organizationId } : {}),
+        ...(activity.sessionId ? { sessionId: activity.sessionId } : {}),
       });
     } catch (err) {
       log('prospecting', `no se pudo emitir prospecto.verificado de @${prospect.handle}: ${sanitizeError(err)}`, activity.activityId);
@@ -291,6 +579,12 @@ async function processOne(harness) {
       log: (message) => log(harness, message, activity.activityId),
       tenantId: TENANT_ID,
       workspaceId: WORKSPACE_ID,
+      organizationId: activity.organizationId,
+      sessionId: activity.sessionId,
+      missionId: activity.missionId,
+      activityId: activity.activityId,
+      agentKey: activity.agentKey ?? (harness === 'prospecting' ? 'prospecting' : undefined),
+      harnessType: activity.executionHarnessType ?? harness,
       serverSecret: SERVER_SECRET,
       convex: client,
       anyApi,
@@ -298,12 +592,17 @@ async function processOne(harness) {
       signal: undefined,
     };
     const result = await adapter(activity.input ?? {}, ctx);
-    if (harness === 'prospecting') await emitProspectEvents(activity, result);
-    await finish(activity, 'completed', result);
-    const ms = Date.now() - started;
-    const summary = result?.summary ? JSON.stringify(result.summary) : 'sin summary';
-    log(harness, `completada en ${ms} ms · ${summary}`, activity.activityId);
-    if (harness === 'prospecting' && result?.note) log(harness, `nota: ${result.note}`, activity.activityId);
+    if (result?.deferredActivity === true) {
+      // P3.2 — el runner cierra la actividad con el estado real del run.
+      log(harness, `actividad diferida al runner de la delegación`, activity.activityId);
+    } else {
+      if (harness === 'prospecting') await emitProspectEvents(activity, result);
+      await finish(activity, 'completed', result);
+      const ms = Date.now() - started;
+      const summary = result?.summary ? JSON.stringify(result.summary) : 'sin summary';
+      log(harness, `completada en ${ms} ms · ${summary}`, activity.activityId);
+      if (harness === 'prospecting' && result?.note) log(harness, `nota: ${result.note}`, activity.activityId);
+    }
   } catch (err) {
     const blocked = err instanceof AdapterBlockedError;
     const status = blocked ? 'blocked' : 'failed';
@@ -321,60 +620,115 @@ async function processOne(harness) {
   return true;
 }
 
+async function drainOnce() {
+  let processed = 0;
+  for (let round = 0; round < 20; round += 1) {
+    let did = false;
+    for (const harness of selected) {
+      while (processed < 50 && (await processOne(harness))) {
+        processed += 1;
+        did = true;
+      }
+    }
+    if (!did) break;
+  }
+  return processed;
+}
+
+async function shutdown() {
+  console.log(`worker stats: ${JSON.stringify({ ...stats, mode: MODE, workerId: WORKER_ID })}`);
+  try {
+    if (headsSubscription) headsSubscription();
+    if (connectionSubscription) connectionSubscription();
+  } catch {
+    // best effort
+  }
+  if (reactiveClient) {
+    try {
+      await reactiveClient.close();
+    } catch {
+      // best effort
+    }
+  }
+}
+
 async function main() {
-  console.log(`harness-worker · ${ONCE ? 'once' : 'daemon'} · arneses: ${selected.join(', ')}`);
-  console.log(`Convex: ${CONVEX_URL.replace(/^https?:\/\//, '').split('.')[0]}… · tenant: ${TENANT_ID} · workspace: ${WORKSPACE_ID}`);
+  console.log(
+    `harness-worker · ${ONCE ? 'once' : 'daemon'} · mode: ${MODE} · worker: ${WORKER_ID} · arneses: ${selected.join(', ')}`
+  );
+  console.log(
+    `Convex: ${CONVEX_URL.replace(/^https?:\/\//, '').split('.')[0]}… · tenant: ${TENANT_ID} · workspace: ${WORKSPACE_ID}`
+  );
+  console.log(
+    `heartbeat: ${HEARTBEAT_MS} ms · fallback: ${FALLBACK_MS} ms · lease: ${LEASE_MS} ms · batchHeartbeat: ${BATCH_HEARTBEAT}`
+  );
   if (selected.includes('prospecting') && !process.env.GITHUB_TOKEN) {
     console.log('Aviso: sin GITHUB_TOKEN la prospección usará el límite anónimo (2 búsquedas / 8 candidatos).');
   }
 
   await heartbeat(true);
-  if (ONCE) await runMetacognitionScheduler(true);
-  else void runMetacognitionScheduler(true);
-
+  await recoverLegacyLanes();
+  await requeueExpired(true);
+  await reconcile();
   if (ONCE) {
-    let processed = 0;
-    for (let round = 0; round < 20; round += 1) {
-      let did = false;
-      for (const harness of selected) {
-        // Drena la cola de cada arnés en este pase.
-        while (processed < 50 && (await processOne(harness))) {
-          processed += 1;
-          did = true;
-        }
-      }
-      if (!did) break;
-    }
+    await runMetacognitionScheduler(true);
+    const processed = await drainOnce();
     console.log(`once: ${processed} actividad(es) procesada(s).`);
+    await shutdown();
     return;
   }
+
+  startReactiveSubscription();
+  void runMetacognitionScheduler(true);
 
   while (!stopping) {
     await heartbeat();
     void runMetacognitionScheduler();
+
     let did = false;
-    for (const harness of selected) {
+    const targets = REACTIVE ? [...pendingHarnesses] : selected;
+    pendingHarnesses.clear();
+
+    for (const harness of targets) {
       if (stopping) break;
       try {
-        if (await processOne(harness)) did = true;
+        const claimed = await processOne(harness);
+        if (claimed) {
+          did = true;
+          // Drena la cola sin esperar otra notificación; si se vacía, el siguiente
+          // claim devuelve null y el loop vuelve a esperar.
+          if (REACTIVE) pendingHarnesses.add(harness);
+        }
       } catch (err) {
         log(harness, `error en el bucle: ${sanitizeError(err)}`);
       }
     }
-    if (!did) await sleep(INTERVAL_MS);
+
+    if (did) continue;
+
+    if (REACTIVE) {
+      if (Date.now() - lastReconcileAt >= FALLBACK_MS) await reconcile();
+      await waitForWake(Math.min(HEARTBEAT_MS, FALLBACK_MS));
+    } else {
+      await sleep(INTERVAL_MS);
+    }
   }
+
   console.log('worker detenido.');
+  await shutdown();
 }
 
-process.on('SIGINT', () => {
+function requestStop(signal) {
   stopping = true;
-  console.log('\nSIGINT: terminando la actividad en curso antes de salir…');
-});
-process.on('SIGTERM', () => {
-  stopping = true;
-});
+  wakeUp();
+  console.log(`\n${signal}: terminando la actividad en curso antes de salir…`);
+}
 
-main().catch((err) => {
+process.on('SIGINT', () => requestStop('SIGINT'));
+process.on('SIGTERM', () => requestStop('SIGTERM'));
+
+main().catch(async (err) => {
   console.error('ERROR fatal del worker:', sanitizeError(err));
+  await shutdown();
   process.exit(1);
 });
